@@ -2,3 +2,6 @@
 ml/data/edge/
 __pycache__/
 .DS_Store
+
+# 로컬 가상환경
+.venv/

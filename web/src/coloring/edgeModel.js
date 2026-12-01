@@ -6,7 +6,7 @@
  * 모델이 없거나 실패하면 null → coloringBook은 기존 색 기반 방식으로만 동작
  */
 
-const MODEL_URL = '/models/edge.onnx';
+const MODEL_URL = '/models/edge_v2.onnx';
 let sessionPromise = null;
 
 function getSession() {

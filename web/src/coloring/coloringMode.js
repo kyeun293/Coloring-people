@@ -12,6 +12,7 @@
 import { buildColoringBook } from './coloringBook.js';
 import { detectEdges, preloadEdgeModel } from './edgeModel.js';
 import { detectPerson, preloadPersonMask } from './personMask.js';
+import { detectPersonParts, preloadPersonParts } from './personParts.js';
 import { isVSign, isFist, PinchDetector, HoldTrigger, videoRect, toScreen } from './gestures.js';
 
 const COUNTDOWN_MS   = 3000;
@@ -39,6 +40,7 @@ export class ColoringMode {
     this._bindMouse();
     preloadEdgeModel();
     preloadPersonMask();
+    preloadPersonParts();
     this.reset();
   }
 
@@ -144,11 +146,11 @@ export class ColoringMode {
       if (id !== this.buildId) return;
       const t0 = performance.now();
       // 학습된 엣지 모델 + 사람 분할 (각각 없으면 null → 그 단계만 건너뜀)
-      const [edges, person] = await Promise.all([detectEdges(img), detectPerson(off)]);
+      const [edges, person, parts] = await Promise.all([detectEdges(img), detectPerson(off), detectPersonParts(off)]);
       if (id !== this.buildId) return;
       const t1 = performance.now();
-      this.board = buildColoringBook(img, { edges, person });
-      console.log(`[coloring] 엣지 모델 ${edges ? '사용' : '미사용'}, 사람 마스크 ${person ? '사용' : '미사용'} ` +
+      this.board = buildColoringBook(img, { edges, person, parts });
+      console.log(`[coloring] 엣지 모델 ${edges ? '사용' : '미사용'}, 사람 마스크 ${person ? '사용' : '미사용'}, 부위 분할 ${parts ? '사용' : '미사용'} ` +
                   `(${Math.round(t1 - t0)}ms), ` +
                   `색칠판 생성 ${Math.round(performance.now() - t1)}ms, 팔레트 ${this.board.palette.length}색`);
       this.phase = 'coloring';

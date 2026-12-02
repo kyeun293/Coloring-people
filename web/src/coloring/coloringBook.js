@@ -20,10 +20,10 @@ const WS_CFG = {
   levels: 96,           // Watershed 양자화 단계 수
   cost: 'edge',         // 병합 비용: 'edge' | 'ward_edge' | 'ward' | 'ward_sqrt' | 'color_edge' | 'color'
   beta: 4.0,            // 경계 엣지 가중치
-  edge_sigma:3.0,      // 끊긴 윤곽 연결용 가우시안 블러 시그마
+  edge_sigma:2.0,      // 끊긴 윤곽 연결용 가우시안 블러 시그마
   min_area_ratio: 0.002,  // 병합 전 최소 구역 면적 비율
 };
-const N_REGIONS = 10;   // 목표 구역 수 (색칠판을 더 세밀하게 나누려면 60~100으로 증가)
+const N_REGIONS = 20;   // 목표 구역 수 (색칠판을 더 세밀하게 나누려면 60~100으로 증가)
 
 // 장식선 / 사람 마스크 파라미터
 const EDGE_DECOR  = 0.7;   // 장식선으로 그릴 최소 확률 (얇게 만든 뒤)
@@ -375,14 +375,11 @@ function wsInit(grad, w, h, levels) {
     }
   };
 
+  // 마커 픽셀을 "자기 레벨" 버킷에 넣어 레벨 순서대로 확장시킨다 (skimage watershed와 같은 규칙).
+  // (예전처럼 시작할 때 모든 마커가 이웃을 한꺼번에 차지하면, 높은 곳의 작은 마커가
+  //  낮은 분지의 픽셀을 가로채서 평지에 세로줄 같은 가짜 경계가 생긴다)
   for (let i = 0; i < N; i++) {
-    const lbl = labels[i];
-    if (lbl === -1) continue;
-    const x = i % w;
-    if (x > 0)     pushNb(i - 1, lbl, q[i]);
-    if (x + 1 < w) pushNb(i + 1, lbl, q[i]);
-    if (i >= w)    pushNb(i - w, lbl, q[i]);
-    if (i + w < N) pushNb(i + w, lbl, q[i]);
+    if (labels[i] !== -1) buckets[q[i]].push(i);
   }
 
   for (let lv = 0; lv < levels; lv++) {

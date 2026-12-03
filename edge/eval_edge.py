@@ -37,7 +37,8 @@ sys.path.insert(0, os.path.join(HERE, 'data'))
 OUT = os.path.join(os.environ.get('EDGE_OUT', os.path.join(HERE, 'results')), 'edge_eval')
 
 BASE = ['hed', 'pidinet', 'teed', 'dexined']
-MODELS = BASE + ['teed_ours'] + [m + '_ft' for m in BASE]   # *_ft: train_edge_models.py로 파인튜닝한 best.pt
+# *_ft: train_edge_models.py로 파인튜닝한 best.pt (BSDS val 기준 best) / *_ftlast: 학습을 끝낸 last.pt (마지막 스텝)
+MODELS = BASE + ['teed_ours'] + [m + '_ft' for m in BASE] + [m + '_ftlast' for m in BASE]
 INFO = {   # 표에 쓰는 이름, 학습 데이터 (BSDS val 점수가 부풀려질 수 있는 모델 표시용)
     'hed':       ('HED', 'BSDS500 train+val'),
     'pidinet':   ('PiDiNet', 'BSDS500 train+val (+VOC)'),
@@ -49,7 +50,8 @@ INFO = {   # 표에 쓰는 이름, 학습 데이터 (BSDS val 점수가 부풀�
     'teed_ft':    ('TEED (ft)', 'BIPED → +ft BSDS/PASCAL train'),
     'dexined_ft': ('DexiNed (ft)', 'BIPED → +ft BSDS/PASCAL train'),
 }
-SEEN_BSDS_VAL = {'hed', 'pidinet', 'hed_ft', 'pidinet_ft'}
+INFO.update({m + '_ftlast': (INFO[m + '_ft'][0].replace('(ft)', '(ft, last)'), INFO[m + '_ft'][1]) for m in BASE})
+SEEN_BSDS_VAL = {'hed', 'pidinet', 'hed_ft', 'pidinet_ft', 'hed_ftlast', 'pidinet_ftlast'}
 
 
 # ── 1단계: 추론 ─────────────────────────────────────────
@@ -57,19 +59,19 @@ def load_detectors(names):
     """노트북(edge_coloring.py)의 검출기를 그대로 씀 → 노트북·dev_eval과 전처리가 같음"""
     dets = {}
     pub = [m for m in names if m in BASE]
-    ft = [m for m in names if m.endswith('_ft')]
+    ft = [m for m in names if m.endswith(('_ft', '_ftlast'))]
     if pub or ft:
         from nbload import load_nb
         ns = load_nb()
         dets.update({m: ns['DETECTORS'][m] for m in pub})
-    for m in ft:   # 파인튜닝 모델: 노트북 모델을 복사해 best.pt를 덮어씀 (공개 모델은 그대로 둠)
+    for m in ft:   # 파인튜닝 모델: 노트북 모델을 복사해 best.pt/last.pt를 덮어씀 (공개 모델은 그대로 둠)
         import copy
         from train_edge_models import build, TRAIN_OUT
         ns_m = dict(ns)
-        base = m[:-3]
+        base, kind = m.rsplit('_', 1)
         if base != 'hed':
             ns_m[f'{base}_net'] = copy.deepcopy(ns[f'{base}_net'])
-        net = build(base, ns_m, os.path.join(TRAIN_OUT, base, 'best.pt'))
+        net = build(base, ns_m, os.path.join(TRAIN_OUT, base, 'best.pt' if kind == 'ft' else 'last.pt'))
         dets[m] = net.predict
     if 'teed_ours' in names:
         import cv2, torch

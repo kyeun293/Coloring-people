@@ -17,6 +17,8 @@
  * - 기존 k-means 기반 분할로 자동 대체
  */
 
+import { EDGE_NAME } from './edgeModel.js';
+
 // ── 노트북 튜닝 결과 설정 (best_params.json의 ws.config 값을 여기에 반영) ──
 const WS_CFG = {
   pm_iters: 0,          // Perona–Malik 확산 반복 횟수 (0이면 생략)
@@ -28,6 +30,20 @@ const WS_CFG = {
   min_area_ratio: 0.002,  // 병합 전 최소 구역 면적 비율
 };
 const N_REGIONS = 10;   // 목표 구역 수 (색칠판을 더 세밀하게 나누려면 60~100으로 증가)
+
+// ── 엣지 모델별 덮어쓰기 (?edge=dexined일 때만) ──
+// 위 WS_CFG·DECOR_* 는 HED 확률맵 기준. DexiNed는 ml/tune_ws_dexined.py로 같은 노트북(v6) 랜덤 서치를 다시 돌린 값.
+//   BSDS test Covering: 기본 설정 0.527 → 튜닝 0.550 (참고: HED 튜닝 0.618)
+//   min_area_ratio는 HED와 같이 앱 값(0.002) 유지 (노트북 선택값 0.0003은 색칠판엔 너무 잘게 남음)
+//   장식선: HED(σ=2 블러)에서 0.40/0.20 이상인 픽셀 비율(16.8%/28.3%)과 같은 비율이 되는 DexiNed 값 → 0.42/0.22
+const EDGE_OVERRIDES = {
+  dexined: {
+    ws: { pm_iters: 15, pm_K: 15.0, levels: 160, cost: 'color_edge', beta: 4.0, edge_sigma: 1.0 },
+    decor: { hi: 0.42, lo: 0.22 },
+  },
+};
+const OVR = EDGE_OVERRIDES[EDGE_NAME] || {};
+const WS_CFG_ACTIVE = { ...WS_CFG, ...(OVR.ws || {}) };
 
 // 장식선 / 사람 마스크 파라미터
 // 장식선(눈·코·입·주름 등): 블러 → 히스테리시스 → 골격화 → 가지(spur) 제거 → 끊긴 곳 잇기 → 짧은 조각 버리기
@@ -68,7 +84,7 @@ export function buildColoringBook(
     if (parts) edgeProb = addPartBoundaries(edgeProb, parts, w, h);   // 부위 경계를 강한 엣지로
 
     // 2. Watershed + RAG 병합 (seg_final.py 동일 로직)
-    const p = cfg ? { ...WS_CFG, ...cfg } : WS_CFG;
+    const p = cfg ? { ...WS_CFG_ACTIVE, ...cfg } : WS_CFG_ACTIVE;
     const seg = segmentWatershedRAG(data, w, h, edgeProb, nRegions, p, parts);
     regionMap = seg.regionMap;
     count = seg.count;
@@ -1129,7 +1145,7 @@ function addDecorLines(line, edges, w, h, minLen) {
   const N = w * h;
   const nearBoundary = maxFilter(Float32Array.from(line), w, h, 2);
   const es = DECOR_SIGMA > 0 ? gaussianBlur2D(edges, w, h, DECOR_SIGMA) : edges;   // 블러 → 선이 매끈해짐
-  const keep = hysteresis(es, w, h, DECOR_LO, DECOR_HI);                            // 히스테리시스 → 끊김 감소
+  const keep = hysteresis(es, w, h, OVR.decor?.lo ?? DECOR_LO, OVR.decor?.hi ?? DECOR_HI);                           // 히스테리시스 → 끊김 감소
   skeletonize(keep, w, h);
   if (DECOR_SPUR > 0) pruneSpurs(keep, w, h, DECOR_SPUR);                           // 곁가지 제거 → 우글거림 감소
   linkEndpoints(keep, w, h);

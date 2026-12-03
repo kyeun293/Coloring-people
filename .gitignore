@@ -2,3 +2,10 @@
 ml/data/edge/
 __pycache__/
 .DS_Store
+
+# 큰 ONNX/체크포인트 (GitHub 100MB 제한 초과 또는 원본 가중치)
+web/models/dexined.onnx
+ml/models/dexined.onnx
+ml/models/hed_ft_best.pt
+ml/data/seg_work/
+ml/models/hed.onnx

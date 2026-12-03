@@ -59,8 +59,8 @@ const LINE_THICK    = 2;      // 선 굵기(1|2). 2면 대각선 틈이 없어 �
 // 팔레트: Lab k-means + 채도 가중치(어두운/무채색이 대표색을 독식하지 않게)
 const CHROMA_W       = 40;    // 가중치 = 1 + 채도/CHROMA_W. 작을수록 선명한 색을 더 우대
 const PALETTE_MIN_DE = 12;    // 이 거리(ΔE) 안의 비슷한 색은 하나로
-const PALETTE_SAT    = 1.15;  // 팔레트 채도 보정(1.0 = 끄기)
-const PALETTE_VAL    = 1.10;  // 팔레트 밝기 보정(1.0 = 끄기)
+const PALETTE_SAT    = 1.05;  // 팔레트 채도 보정(1.0 = 끄기)
+const PALETTE_VAL    = 2.0;  // 팔레트 밝기 보정(1.0 = 끄기)
 const BG_EDGE     = 0.5;   // 사람 바깥(배경) 엣지에 곱하는 값
 const PERSON_PAD  = 4;     // 사람 마스크 가장자리 오차 허용(px)
 const LINK_DIST   = 20;    // 장식선 끊긴 곳을 이을 최대 거리(px)

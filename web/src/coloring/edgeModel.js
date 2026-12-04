@@ -12,12 +12,16 @@
  * 모델이 없거나 실패하면 null → coloringBook은 기존 색 기반 방식으로만 동작
  */
 
+// 모델 경로는 이 파일 위치 기준(web/src/coloring → web/models)으로 계산 → 서버를 어느 폴더에서 띄워도 동작
+// (VS Code Live Server로 레포 전체를 열고 web/index.html을 Go Live 해도 됨)
+const modelUrl = (f) => new URL(`../../models/${f}`, import.meta.url).href;
+
 const MODELS = {
   // HED(VGG16, 약 56MB, 1,470만 파라미터)도 가능하면 WebGPU, 안 되면 WASM(CPU)
-  hed:     { url: '/models/hed.onnx', providers: ['webgpu', 'wasm'] },
-  teed:    { url: '/models/edge_v2.onnx', providers: ['wasm'] },
+  hed:     { url: modelUrl('hed.onnx'), providers: ['webgpu', 'wasm'] },
+  teed:    { url: modelUrl('edge_v2.onnx'), providers: ['wasm'] },
   // DexiNed는 무거워서(약 140MB, 3,500만 파라미터) 가능하면 WebGPU, 안 되면 WASM(CPU)
-  dexined: { url: '/models/dexined.onnx', providers: ['webgpu', 'wasm'] },
+  dexined: { url: modelUrl('dexined.onnx'), providers: ['webgpu', 'wasm'] },
 };
 const ASKED = new URLSearchParams(location.search).get('edge') || 'hed';
 /** 실제로 쓰는 모델 이름 (모르는 값이면 hed). coloringBook.js가 모델별 튜닝값을 고를 때 씀 */

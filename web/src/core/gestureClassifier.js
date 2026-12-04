@@ -7,8 +7,8 @@ export class GestureClassifier {
 
   async loadModel() {
     try {
-      this.model = await ort.InferenceSession.create('/models/handseal.onnx');
-      const res = await fetch('/models/labels.json');
+      this.model = await ort.InferenceSession.create(new URL('../../models/handseal.onnx', import.meta.url).href);
+      const res = await fetch(new URL('../../models/labels.json', import.meta.url).href);
       this.labels = await res.json();
       this.hasModel = true;
     } catch {

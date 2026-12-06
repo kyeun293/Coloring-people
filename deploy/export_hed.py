@@ -1,22 +1,6 @@
-"""
-export_hed.py — BSDS로 파인튜닝한 HED(hed_ft)를 웹 앱용 ONNX로 내보내기
-
-  pip install torch onnx onnxruntime numpy opencv-python-headless
-  python3 ml/export_hed.py                 # → ml/models/hed.onnx, web/models/hed.onnx
-  python3 ml/export_hed.py --image 사진.jpg   # 검증 2에 쓸 사진 지정 (기본: ml/samples 비교 그림의 원본 1장)
-
-체크포인트: ml/models/hed_ft_best.pt (구글 드라이브 edge_results/edge_train/hed/best.pt, 가중치는 'model' 키)
-웹 앱의 edgeModel.js와 같은 입출력 규칙을 따른다 (edge_v2.onnx와 바꿔 끼울 수 있음).
-  입력  'rgb' : (1, 3, 360, 480) float32, RGB 0~255   ← coloringMode.js의 PROC_W=480, 4:3 캡처 크기
-  출력  'edge': (1, 1, 360, 480) float32, 엣지 확률 0~1
-전처리·후처리는 edge/edge/train_edge_models.py의 Net.predict와 같다.
-  RGB → BGR, HED_MEAN(B,G,R) 빼기, 크기 조정 없음 → HED → fuse logit → sigmoid (min-max 정규화 없음)
-
-WebGPU 호환: ceil_mode MaxPool을 0 패딩 + 일반 MaxPool로 바꿔서 내보냄 (hed_model.py 설명 참고)
-
-검증 1: 같은 랜덤 입력에서 ONNX vs PyTorch(HEDForExport, 원본 HED 둘 다) 최대 오차 < 1e-3
-검증 2: 사진 1장(480×360)에서 Net.predict와 같은 방식(numpy 전처리 → HED → sigmoid)으로 계산한
-        확률맵 vs ONNX 출력 최대 오차 < 1e-3, 비교 그림을 ml/samples/hed_onnx_check.png로 저장
+"""export_hed.py — BSDS로 파인튜닝한 HED(hed_ft)를 웹 앱용 ONNX로 내보내기
+python deploy/export_hed.py                 # → deploy/models/hed.onnx, web/models/hed.onnx
+python deploy/export_hed.py --image 사진.jpg   # 검증용 사진 지정
 """
 import argparse, os, shutil, sys
 import numpy as np
@@ -32,7 +16,7 @@ CKPT_PATH = os.path.join(MODEL_DIR, 'hed_ft_best.pt')
 ONNX_PATH = os.path.join(MODEL_DIR, 'hed.onnx')
 CHECK_PNG = os.path.join(HERE, 'samples', 'hed_onnx_check.png')
 DEFAULT_IMG = os.path.join(HERE, 'samples', 'coloring_person_compare.png')
-H, W = 360, 480                   # 앱이 보내는 크기
+H, W = 360, 480
 TOL = 1e-3
 
 
@@ -43,7 +27,7 @@ def load_photo(path):
     if bgr is None:
         sys.exit(f'사진을 못 읽음: {path}')
     if os.path.abspath(path) == os.path.abspath(DEFAULT_IMG):
-        bgr = bgr[49:407, 4:482]                        # 1행 '원본' 칸
+        bgr = bgr[49:407, 4:482]
     bgr = cv2.resize(bgr, (W, H), interpolation=cv2.INTER_AREA)
     return bgr[:, :, ::-1].copy()
 
@@ -51,7 +35,7 @@ def load_photo(path):
 @torch.no_grad()
 def predict_like_notebook(hed, rgb):
     """train_edge_models.py Net.predict와 같음 (입력은 BGR 이미지)"""
-    img = rgb[:, :, ::-1]                               # RGB → BGR
+    img = rgb[:, :, ::-1]
     x = (img.astype(np.float32) - np.array(HED_MEAN, np.float32)).transpose(2, 0, 1)[None]
     out = torch.sigmoid(hed(torch.from_numpy(x))[-1])
     return out[0, 0].numpy().astype(np.float32)
@@ -79,7 +63,7 @@ def main():
     if not os.path.exists(CKPT_PATH):
         sys.exit(f'체크포인트가 없습니다: {CKPT_PATH}\n  구글 드라이브 edge_results/edge_train/hed/best.pt를 이 이름으로 넣어 주세요.')
 
-    hed = load_hed_ft(CKPT_PATH)                        # strict=True
+    hed = load_hed_ft(CKPT_PATH)
     net = HEDForExport(hed).eval()
     dummy = torch.rand(1, 3, H, W) * 255
     torch.onnx.export(net, dummy, ONNX_PATH, input_names=['rgb'], output_names=['edge'],
@@ -90,7 +74,6 @@ def main():
     i, o = sess.get_inputs()[0], sess.get_outputs()[0]
     print(f'ONNX: 입력 {i.name} {i.shape}, 출력 {o.name} {o.shape}, 크기 {size_mb:.1f}MB')
 
-    # 검증 1: 랜덤 입력, ONNX vs PyTorch
     import onnx
     g = onnx.load(ONNX_PATH).graph
     ceil_pools = [n.name for n in g.node if n.op_type == 'MaxPool'
@@ -99,12 +82,11 @@ def main():
 
     got = sess.run(None, {'rgb': dummy.numpy()})[0]
     with torch.no_grad():
-        ref = net(dummy).numpy()                                         # 내보낸 래퍼 (패딩 풀)
-        ref_orig = torch.sigmoid(hed(dummy[:, [2, 1, 0]] - torch.tensor(HED_MEAN).view(1, 3, 1, 1))[-1]).numpy()  # 원본 HED (ceil 풀)
+        ref = net(dummy).numpy()
+        ref_orig = torch.sigmoid(hed(dummy[:, [2, 1, 0]] - torch.tensor(HED_MEAN).view(1, 3, 1, 1))[-1]).numpy()
     err1 = max(float(np.abs(got - ref).max()), float(np.abs(got - ref_orig).max()))
     print(f'검증 1 (랜덤 입력, ONNX vs PyTorch 래퍼/원본 HED): 최대 오차 {err1:.2e}', '통과' if err1 < TOL else '실패')
 
-    # 검증 2: 사진 1장, 노트북 방식 vs ONNX
     rgb = load_photo(args.image)
     ref2 = predict_like_notebook(hed, rgb)
     got2 = sess.run(None, {'rgb': rgb.astype(np.float32).transpose(2, 0, 1)[None].copy()})[0][0, 0]

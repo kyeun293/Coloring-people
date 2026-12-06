@@ -1,9 +1,4 @@
-/**
- * personParts.js — 사람 부위 분할 (MediaPipe selfie_multiclass_256x256)
- *
- * 출력: Uint8Array(w*h)  0 배경 / 1 머리카락 / 2 몸 피부 / 3 얼굴 피부 / 4 옷 / 5 기타(액세서리 등)
- * 실패하거나 결과가 이상하면 null → 부위 정보 없이(기존 방식으로) 진행
- */
+// MediaPipe Multiclass Selfie Segmenter → 부위 지도(배경·머리카락·몸 피부·얼굴 피부·옷·기타)
 import { FilesetResolver, ImageSegmenter }
   from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/vision_bundle.js';
 import { refineParts, PART_CLASSES } from './partsRefine.js';
@@ -29,14 +24,12 @@ function getSegmenter() {
 
 export function preloadPersonParts() { getSegmenter(); }
 
-/** imageData와 같은 크기의 캔버스를 받아 부위 번호 지도를 돌려줌 */
 export async function detectPersonParts(canvas) {
   const segmenter = await getSegmenter();
   if (!segmenter) return null;
   const { width: w, height: h } = canvas;
   let labels = null;
   try {
-    // 콜백 안에서만 마스크가 유효하므로 그 자리에서 복사
     segmenter.segment(canvas, result => {
       const m = result.categoryMask;
       if (!m) return;

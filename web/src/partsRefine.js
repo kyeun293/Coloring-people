@@ -1,12 +1,5 @@
-/**
- * partsRefine.js — 부위 분할 결과(클래스 번호 지도) 다듬기 (외부 의존 없음)
- *
- * 256×256 모델 출력을 화면 크기로 키우면 경계가 각지고 점 같은 잡음이 생긴다.
- *  1) 클래스별 가우시안 투표로 경계를 매끈하게 하고
- *  2) 작은 조각(잡음)은 가장 길게 맞닿은 이웃 클래스로 흡수한다.
- * (작은 조각을 남겨두면, 부위가 다른 구역끼리는 병합을 막기 때문에 쓸모없는 아주 작은 구역이 남는다)
- */
-export const PART_CLASSES = 6;   // 0 배경, 1 머리카락, 2 몸 피부, 3 얼굴 피부, 4 옷, 5 기타(액세서리 등)
+// 부위 지도 경계 평활화 + 작은 조각 흡수
+export const PART_CLASSES = 6;
 
 function gaussianBlur(src, w, h, sigma) {
   const r = Math.max(1, Math.ceil(3 * sigma)), k = new Float32Array(2 * r + 1);
@@ -27,7 +20,6 @@ function gaussianBlur(src, w, h, sigma) {
   return out;
 }
 
-/** 클래스별 가우시안 투표(argmax)로 경계 매끈하게 */
 export function smoothLabels(labels, w, h, sigma = 2.0) {
   const N = w * h, present = new Uint8Array(PART_CLASSES);
   for (let i = 0; i < N; i++) present[labels[i]] = 1;
@@ -42,7 +34,6 @@ export function smoothLabels(labels, w, h, sigma = 2.0) {
   return out;
 }
 
-/** minArea 미만의 같은 클래스 연결 조각을 주변 다수 클래스로 흡수 */
 export function removeSmallParts(labels, w, h, minArea) {
   const N = w * h, out = Uint8Array.from(labels), comp = new Int32Array(N).fill(-1), stack = new Int32Array(N);
   const comps = [];
@@ -84,7 +75,6 @@ export function refineParts(labels, w, h, { sigma = 2.0, minAreaRatio = 0.003 } 
   return out;
 }
 
-/** 부위 지도 → 사람 확률(0/1) : 배경(0)이 아니면 사람 */
 export function partsToPerson(parts) {
   const o = new Float32Array(parts.length);
   for (let i = 0; i < parts.length; i++) o[i] = parts[i] !== 0 ? 1 : 0;

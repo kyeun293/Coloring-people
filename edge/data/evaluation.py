@@ -1,39 +1,4 @@
-"""
-evaluation.py: BSDS500 표준 평가 (MATLAB 공식 벤치마크를 Python으로 옮김, 담당: Taein)
-
-A (edge detection): ODS F, OIS F, AP           ← BSDS boundary benchmark (Martin et al. 2004)
-B (segmentation):  SC, PRI, VI, F_b            ← BSDS region benchmark (Arbeláez et al. 2011)
-                   + 보조 지표 Leakage, Fragmentation (색칠공부용, 비표준)
-
-사용 (A):
-    from evaluation import EdgeEvaluator
-    ev = EdgeEvaluator()                       # nthresh=99, max_dist=0.0075, apply_nms=True
-    for b in DataLoader(EdgeDataset('val', ('bsds',)), batch_size=1):
-        prob = torch.sigmoid(model(b['image']))[0, 0].cpu().numpy()     # (H,W) 0~1
-        ev.add(prob, b['bnd'][0].numpy(), img_id=b['id'][0])
-    print(ev.summary())                        # {'ODS': .., 'OIS': .., 'AP': .., ...}
-
-사용 (B):
-    from evaluation import SegEvaluator
-    ev = SegEvaluator()
-    for s in iter_eval('val', 'bsds'):
-        region = my_segmentation(s['image'])   # (H,W) int 구역 번호
-        ev.add(region, s['seg'], s['bnd'], img_id=s['id'])
-    print(ev.summary())                        # {'SC': .., 'PRI': .., 'VI': .., 'F_b': .., ...}
-
-MATLAB 원본과 같게 맞춘 부분:
-- 임계값: linspace(1/(n+1), 1-1/(n+1), n), 예측 맵을 임계값으로 자른 뒤 thin(무한 반복)으로 1픽셀화
-- 매칭: correspondPixels와 같은 결과 (허용 거리 안에서 1:1 최대 매칭. 원본은 최소 비용 매칭이지만
-  짝 없는 픽셀 비용이 매우 커서 매칭 개수는 최대 매칭과 같음). 허용 거리 = max_dist × 이미지 대각선
-- 주석자 여러 명: 예측 픽셀은 누구와든 매칭되면 정답(P), recall은 모든 주석자의 GT 픽셀을 합쳐서(R)
-- ODS: 임계값마다 전체 이미지의 개수를 합산해 P, R → 인접 임계값 사이를 100단계 보간해 최대 F
-- OIS: 이미지마다 F가 최대인 임계값의 개수를 합산해 P, R → F
-- AP: recall 0, 0.01, …, 1에서 precision을 선형 보간해 합한 뒤 × 0.01 (곡선 밖은 0)
-- NMS: Dollár edges 툴박스의 edgesNms (HED, RCF, PiDiNet 평가 스크립트와 같은 설정: r=1, s=5, m=1.01)
-- SC: 주석자 전체의 (면적 × 최대 IoU) 합 ÷ 면적 합. 데이터셋은 개수를 합산 (픽셀 가중)
-- PRI: 주석자별 Rand Index의 평균 (= p_ij 정의와 수학적으로 같음). 데이터셋은 이미지 평균
-- VI: 자연로그, 주석자별 평균. 데이터셋은 이미지 평균
-"""
+"""evaluation.py: BSDS500 표준 평가 (MATLAB 공식 벤치마크를 Python으로 옮김, 담당: Taein)"""
 import numpy as np
 from scipy import ndimage
 from scipy.sparse import csr_matrix
@@ -44,7 +9,6 @@ from skimage.morphology import thin
 MAX_DIST = 0.0075
 
 
-# ── NMS (Dollár edgesNms) ───────────────────────────────
 def _conv_tri(E, r):
     """Dollár convTri: 삼각형 필터 (반지름 r), 대칭 패딩"""
     f = np.concatenate([np.arange(1, r + 2), np.arange(r, 0, -1)]).astype(np.float64)
@@ -63,9 +27,7 @@ def _interp(E, x, y):
 
 
 def edge_nms(E, r=1, s=5, m=1.01):
-    """HED/RCF/PiDiNet 평가 스크립트와 같은 NMS:
-    O = mod(atan(Oyy·sign(-Oxy) / (Oxx+1e-5)), π)  (convTri(E,4)의 2차 미분으로 구한 방향)
-    → 그 방향 ±1 픽셀 값보다 작으면(×1.01) 0 → 테두리 s픽셀은 거리에 비례해 약하게"""
+    """HED/RCF/PiDiNet 평가 스크립트와 같은 NMS:"""
     E = np.asarray(E, np.float64)
     Oy, Ox = np.gradient(_conv_tri(E, 4))
     _, Oxx = np.gradient(Ox)
@@ -88,12 +50,9 @@ def edge_nms(E, r=1, s=5, m=1.01):
     return out.astype(np.float32)
 
 
-# ── 픽셀 매칭 (correspondPixels) ────────────────────────
-# scipy의 maximum_bipartite_matching은 경계선처럼 긴 사슬 모양 그래프에서 가끔 수십 초씩 멈춰서
-# (방향에 따라 0.2초 ↔ 70초), 최악의 경우에도 빠른 Hopcroft-Karp를 numba로 직접 구현
 try:
     from numba import njit
-except ImportError:          # numba가 없으면 scipy로 (결과는 같고 가끔 느릴 수 있음)
+except ImportError:
     njit = None
 
 if njit is not None:
@@ -102,7 +61,7 @@ if njit is not None:
         INF = 1 << 30
         match_l = np.full(n_left, -1, np.int64)
         match_r = np.full(n_right, -1, np.int64)
-        for u in range(n_left):                                   # 탐욕 초기 매칭
+        for u in range(n_left):
             for k in range(indptr[u], indptr[u + 1]):
                 v = indices[k]
                 if match_r[v] == -1:
@@ -115,7 +74,7 @@ if njit is not None:
         stack_u = np.empty(n_left + 1, np.int64)
         stack_v = np.empty(n_left + 1, np.int64)
         while True:
-            qh = qt = 0                                           # BFS: 짝 없는 왼쪽 정점에서 층 나누기
+            qh = qt = 0
             for u in range(n_left):
                 if match_l[u] == -1:
                     dist[u] = 0
@@ -139,7 +98,7 @@ if njit is not None:
                 break
             for u in range(n_left):
                 it[u] = indptr[u]
-            for s in range(n_left):                               # DFS: 층을 따라 증가 경로 찾기
+            for s in range(n_left):
                 if match_l[s] != -1:
                     continue
                 top = 0
@@ -151,7 +110,7 @@ if njit is not None:
                         v = indices[it[u]]
                         it[u] += 1
                         w = match_r[v]
-                        if w == -1:                               # 증가 경로 발견 → 뒤집기
+                        if w == -1:
                             stack_v[top] = v
                             for lv in range(top, -1, -1):
                                 uu, vv = stack_u[lv], stack_v[lv]
@@ -180,8 +139,7 @@ def _max_matching(G):
 
 
 class _Matcher:
-    """후보 예측 픽셀 전체 × 주석자별 GT 픽셀의 '허용 거리 안' 연결 그래프를 한 번만 만들어 두고,
-    임계값마다 그 부분집합(행)만 골라 1:1 최대 매칭 (= correspondPixels의 매칭 개수)"""
+    """후보 예측 픽셀 전체 × 주석자별 GT 픽셀의 '허용 거리 안' 연결 그래프를 한 번만 만들어 두고,"""
 
     def __init__(self, cand_mask, gt_bnds, max_dist):
         self.index = np.full(cand_mask.shape, -1, np.int64)
@@ -195,7 +153,6 @@ class _Matcher:
             if tree is None or len(gyx) == 0:
                 self.graphs.append((None, len(gyx)))
                 continue
-            # ndarray 출력: 거리 0(정확히 겹침)인 쌍도 빠지지 않음
             pairs = tree.sparse_distance_matrix(cKDTree(gyx), r, output_type='ndarray')
             G = csr_matrix((np.ones(len(pairs), np.int8), (pairs['i'], pairs['j'])), shape=(len(yx), len(gyx)))
             self.graphs.append((G, len(gyx)))
@@ -210,7 +167,7 @@ class _Matcher:
             sumR += n_gt
             if G is None or len(rows) == 0:
                 continue
-            sub = G[rows]                                             # (이번 임계값의 예측 픽셀, GT 픽셀)
+            sub = G[rows]
             if sub.nnz == 0:
                 continue
             m = _max_matching(sub) >= 0
@@ -219,7 +176,7 @@ class _Matcher:
         return cntR, sumR, int(acc.sum()), len(rows)
 
 
-try:   # skimage thin(= MATLAB bwmorph 'thin')과 같은 규칙표를 써서, 전체 이미지 대신 선 픽셀만 계산 (결과 동일, 수십 배 빠름)
+try:
     from skimage.morphology._skeletonize import G123_LUT, G123P_LUT
     _NBR = [(-1, -1, 8), (-1, 0, 4), (-1, 1, 2), (0, -1, 16), (0, 1, 1), (1, -1, 32), (1, 0, 64), (1, 1, 128)]
 except ImportError:
@@ -279,7 +236,6 @@ def _interp_best(T, R, P):
     return best
 
 
-# ── A: edge detection 평가 ─────────────────────────────
 class EdgeEvaluator:
     """BSDS boundary benchmark. add()로 이미지마다 넣고 summary()로 ODS/OIS/AP"""
 
@@ -297,13 +253,13 @@ class EdgeEvaluator:
         assert prob.shape == gt_bnds.shape[1:], (prob.shape, gt_bnds.shape)
         if self.apply_nms:
             prob = edge_nms(prob)
-        matcher = _Matcher(prob >= self.T[0], gt_bnds, self.max_dist)   # 가장 낮은 임계값 = 모든 후보 픽셀
+        matcher = _Matcher(prob >= self.T[0], gt_bnds, self.max_dist)
         c = np.zeros((len(self.T), 4), np.int64)
         prev, prev_c = None, None
         for i, t in enumerate(self.T):
             b = _thin(prob >= t)
             if prev is not None and np.array_equal(b, prev):
-                c[i] = prev_c                                           # 같은 경계면 다시 매칭하지 않음
+                c[i] = prev_c
             else:
                 c[i] = prev_c = matcher.counts(b)
                 prev = b
@@ -312,15 +268,15 @@ class EdgeEvaluator:
         return c
 
     def summary(self):
-        C = np.stack(self.counts)                                   # (이미지, 임계값, 4)
+        C = np.stack(self.counts)
         tot = C.sum(0)
         P, R = _pr(*tot.T)
         T_ods, R_ods, P_ods, F_ods = _interp_best(self.T, R, P)
-        Pi, Ri = _pr(*np.moveaxis(C, 2, 0))                         # (이미지, 임계값)
+        Pi, Ri = _pr(*np.moveaxis(C, 2, 0))
         best = np.argmax(_f(Pi, Ri), 1)
         oc = C[np.arange(len(C)), best].sum(0)
         P_ois, R_ois = _pr(*oc)
-        Ru, idx = np.unique(R[::-1], return_index=True)              # 같은 R이 여러 개면 마지막 것 (MATLAB unique)
+        Ru, idx = np.unique(R[::-1], return_index=True)
         idx = len(R) - 1 - idx
         ap = 0.0
         if len(Ru) > 1:
@@ -344,7 +300,6 @@ class EdgeEvaluator:
         return dict(thresh=self.T, P=P, R=R, F=_f(P, R))
 
 
-# ── B: segmentation 평가 ───────────────────────────────
 def _contingency(a, b):
     _, a = np.unique(a, return_inverse=True)
     _, b = np.unique(b, return_inverse=True)
@@ -374,7 +329,7 @@ def variation_of_information(seg, gt):
 
 def covering_counts(seg, gt):
     """GT 구역마다 (면적 × 가장 잘 겹치는 예측 구역과의 IoU) 합, 면적 합"""
-    n = _contingency(gt, seg)                     # (GT 구역, 예측 구역)
+    n = _contingency(gt, seg)
     area_g, area_s = n.sum(1, keepdims=True), n.sum(0, keepdims=True)
     iou = n / (area_g + area_s - n)
     return float((area_g[:, 0] * iou.max(1)).sum()), float(area_g.sum())

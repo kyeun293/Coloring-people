@@ -1,18 +1,6 @@
-"""
-dev_eval.py: 개발용 셋(edge/dev_set.json, BSDS500 val 20장)으로 방법/후처리 버전을 평가하고 기록
-
-사용:
-  python edge/dev_eval.py --tag v1                       # 기본: kmeans, sobel, canny, hed × 후처리 v1
-  python edge/dev_eval.py --tag v2 --method hed --pp v1 v2 --note "hysteresis 추가"
-
-결과 (edge/results/dev/):
-  experiments.csv          실험 기록 누적 (실험마다 한 줄씩 추가 → 개선 과정 표)
-  <tag>_per_image.csv      이미지별 점수
-  <tag>_<method>_<pp>.png  dev set 전체의 칠한 예시 (눈으로 확인)
-
-후처리 버전은 edge_coloring.py 의 POSTPROCESS 등록부에서 이름으로 고름.
-딥러닝 모델(HED, PiDiNet, TEED, DexiNed) 확률 맵은 가중치가 고정이라 edge_work/cache/ 에 저장해 두고 재사용.
-(Sobel/Canny는 코드를 고칠 수 있어서 매번 새로 계산)
+"""dev_eval.py: 개발용 셋(edge/dev_set.json, BSDS500 val 20장)으로 방법/후처리 버전을 평가하고 기록
+python edge/dev_eval.py --tag v1                       # 기본: kmeans, sobel, canny, hed × 후처리 v1
+python edge/dev_eval.py --tag v2 --method hed --pp v1 v2 --note "hysteresis 추가"
 """
 import argparse, json, os, sys, time
 from datetime import datetime
@@ -42,7 +30,7 @@ for p in args.pp:
         raise SystemExit(f'후처리 버전 {p!r} 없음. 등록된 버전: {list(ns["POSTPROCESS"])}')
 
 
-CACHED = ('hed', 'pidinet', 'teed', 'dexined')   # 가중치가 고정된 딥러닝 모델만 캐시 (Sobel/Canny는 코드를 고칠 수 있어서 매번 계산)
+CACHED = ('hed', 'pidinet', 'teed', 'dexined')
 
 
 def edge_prob(det, img_id, img):
@@ -56,7 +44,6 @@ def edge_prob(det, img_id, img):
     return prob
 
 
-# (method, pp) 조합: kmeans는 자체 구역 분할이라 후처리 버전 없음
 combos = [('kmeans', '-')] if 'kmeans' in args.method else []
 combos += [(m, p) for m in args.method if m != 'kmeans' for p in args.pp]
 
@@ -72,7 +59,7 @@ for img_id in ids:
         else:
             if method not in probs:
                 probs[method] = edge_prob(method, img_id, img)
-                t0 = time.perf_counter()       # 검출 시간 제외, 후처리 시간만 (HED는 캐시라 공정 비교 불가)
+                t0 = time.perf_counter()
             region = ns['POSTPROCESS'][pp](probs[method], **ns['PP'][method])
         ms = (time.perf_counter() - t0) * 1000
         rows.append(dict(id=img_id, method=method, pp=pp, ms=ms, **ns['evaluate_region'](region, segs, bnds)))
@@ -86,7 +73,6 @@ df.to_csv(os.path.join(OUT, f'{args.tag}_per_image.csv'), index=False)
 cols = ['region_F', 'F', 'P', 'R', 'leakage', 'fragmentation', 'regions', 'ms']
 summary = df.groupby(['method', 'pp'], sort=False)[cols].mean().round(3).reset_index()
 
-# 실험 기록 누적
 log_path = os.path.join(OUT, 'experiments.csv')
 log = summary.assign(time=datetime.now().strftime('%Y-%m-%d %H:%M'), tag=args.tag, n=len(ids), note=args.note)
 log = log[['time', 'tag', 'method', 'pp', 'n'] + cols + ['note']]
@@ -95,7 +81,6 @@ log.to_csv(log_path, mode='a', index=False, header=not os.path.exists(log_path),
 print(f'\n[{args.tag}] dev set {len(ids)}장 ({split})  ※ ms = 후처리 시간')
 print(summary.to_string(index=False))
 
-# 채택 판정: 같은 검출기에서 baseline 후처리 대비 (규칙: Region F ↑ 이고 Boundary F 하락 ≤ 0.01)
 MAX_F_DROP = 0.01
 base = summary[summary.pp == args.baseline].set_index('method')
 cand = summary[(summary.pp != args.baseline) & (summary.method.isin(base.index))]
@@ -109,7 +94,6 @@ if len(cand):
               f"leakage {r['leakage'] - b['leakage']:+.3f}  frag {r['fragmentation'] - b['fragmentation']:+.3f}"
               f"  → {'채택' if ok else '기각'}")
 
-# 이전 실험과 비교 (같은 method+pp의 직전 기록 대비, 재현 확인용)
 hist = pd.read_csv(log_path, encoding='utf-8-sig')
 prev = hist[hist['tag'] != args.tag].groupby(['method', 'pp']).tail(1)
 if len(prev) and 'region_F' in prev:
@@ -120,7 +104,6 @@ if len(prev) and 'region_F' in prev:
             print(f"  {r['method']:6s} {r['pp']:8s} vs {r['tag']}: Region F {r['region_F'] - r['region_F_prev']:+.3f}  "
                   f"Boundary F {r['F'] - r['F_prev']:+.3f}")
 
-# dev set 전체 칠한 예시 그림
 if not args.no_images:
     for (method, pp), ims in colored.items():
         n_cols = 5

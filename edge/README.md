@@ -1,6 +1,6 @@
 # edge/: Edge Detection 기반 색칠공부판 (담당: Taein)
 
-팀 원본 코드(`web/`, `ml/`)는 수정하지 않고, edge detection 실험만 이 폴더에서 진행합니다.
+웹 앱(`web/`)과 별개로 edge detection 실험·평가를 이 폴더에서 진행합니다.
 
 | 파일 | 내용 |
 |---|---|

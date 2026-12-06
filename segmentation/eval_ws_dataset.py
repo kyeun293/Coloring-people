@@ -1,22 +1,6 @@
-"""
-eval_ws_dataset.py — 분할 노트북(v6)의 Watershed 평가를 HED 확률맵으로 다른 데이터셋(PASCAL-Context)에서 돌리기
-
-  python3 ml/eval_ws_dataset.py --dataset bsds   --notebook <v6.ipynb> --edge-repo <edge/edge>   # 확인용
-  python3 ml/eval_ws_dataset.py --dataset pascal --notebook <v6.ipynb> --edge-repo <edge/edge>
-
-팀 프로토콜: BSDS와 PASCAL은 따로 튜닝하고 따로 보고한다 (edge/data/README.md).
-노트북 셀은 tune_ws_dexined.py와 같은 방식으로 노트북 파일에서 그대로 가져와 실행한다.
-
-HED 확률맵: train_edge_models.py Net.predict와 같음 (BGR − HED_MEAN, 크기 조정 없음, fuse → sigmoid, 정규화 없음),
-            eval_edge.py와 같은 8bit PNG로 저장 → <work>/probs/hed_ft/<데이터셋>_<split>/<id>.png
-
---dataset bsds   : 확인만. 기본 파라미터 · 탐색+선택 val 100장 cov_ODS가 노트북 '엣지 모델 선택' 표의 hed_ft 0.585와 같은지
---dataset pascal :
-  [a] BSDS에서 튜닝한 설정(앱 설정) 그대로 → 구역 수는 PASCAL 선택용 val에서 고름 → test   ← 보고서 주 결과
-  [b] 기준선: 기본 설정(HED), Di Zenzo(엣지 모델 없음), k-means(기존 앱 방식, BSDS 튜닝 설정)
-  [c] PASCAL 탐색용 val에서 랜덤 서치(20개, seed 7) → 선택용 val에서 선택 → test          ← 참고 결과
-  test 점수는 모두 팀 공식 평가(SegEvaluator, 고정 설정·고정 구역 수, test는 한 번만)
-결과: <work>/ws_<데이터셋>_result.json
+"""eval_ws_dataset.py — 분할 노트북의 Watershed 평가를 HED 확률맵으로 BSDS·PASCAL-Context에서 실행
+python segmentation/eval_ws_dataset.py --dataset bsds   # 확인용
+python segmentation/eval_ws_dataset.py --dataset pascal
 """
 import argparse, json, os, sys, time
 import numpy as np
@@ -26,7 +10,6 @@ sys.path.insert(0, HERE)
 import tune_ws_dexined as tw
 
 GRAD = 'hed_ft'
-# 노트북 v6 best_params.json (BSDS 튜닝 결과) — 앱 coloringBook.js WS_CFG와 같음 (min_area_ratio만 앱에서 0.002로 바꿈)
 BSDS_WS = dict(pm_iters=0, pm_K=3.0, levels=96, cost='edge', beta=4.0, edge_sigma=2.0, min_area_ratio=0.0)
 BSDS_KM = dict(blur=0, space='lab', min_area_ratio=0.002)
 BSDS_SCALE = {'ws': 40, 'km': 3}
@@ -41,7 +24,7 @@ def hed_maps(data, dataset, split, root, ckpt):
         return out_dir
     hed, mean, t0 = load_hed_ft(ckpt), np.array(HED_MEAN, np.float32), time.time()
     for k, d in enumerate(todo):
-        bgr = d['img'][..., ::-1].astype(np.float32)            # 노트북 데이터는 RGB
+        bgr = d['img'][..., ::-1].astype(np.float32)
         x = torch.from_numpy((bgr - mean).transpose(2, 0, 1)[None].copy())
         with torch.no_grad():
             p = torch.sigmoid(hed(x)[-1])[0, 0].numpy()
@@ -52,8 +35,7 @@ def hed_maps(data, dataset, split, root, ckpt):
 
 
 def _load(ref):
-    """작업자: (데이터셋, split, id, 확률맵 폴더)로 이미지·GT·HED 맵을 디스크에서 읽음
-    (PASCAL test 1,249장을 주 프로세스에 다 올리면 메모리 7.7GB PC에서 부족 → 이미지마다 작업자가 직접 읽음)"""
+    """작업자: (데이터셋, split, id, 확률맵 폴더)로 이미지·GT·HED 맵을 디스크에서 읽음"""
     ds, split, name, edge_dir = ref
     NB = tw.NB
     bgr, seg, bnd = NB.load_sample(ds, split, name, NB.UNI)
@@ -85,11 +67,11 @@ def _official(t):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dataset', choices=['bsds', 'pascal'], required=True)
-    ap.add_argument('--notebook', required=True)
-    ap.add_argument('--edge-repo', required=True)
+    ap.add_argument('--notebook', default=tw.NOTEBOOK)
+    ap.add_argument('--edge-repo', default=tw.EDGE_REPO)
     ap.add_argument('--work', default=os.path.join(HERE, 'data', 'seg_work'))
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
-    ap.add_argument('--hed-ckpt', default=os.path.join(HERE, 'models', 'hed_ft_best.pt'))
+    ap.add_argument('--hed-ckpt', default=os.path.join(tw.DEPLOY, 'models', 'hed_ft_best.pt'))
     args = ap.parse_args()
     work = os.path.abspath(args.work); os.makedirs(work, exist_ok=True)
     os.environ.update(EDGE_WORK=work, EDGE_REPO=os.path.abspath(args.edge_repo), EDGE_OUT=work,
@@ -98,7 +80,6 @@ def main():
     data_src, space_src = tw.build_module(os.path.abspath(args.notebook), work)
     sys.path.insert(0, work); os.chdir(work)
     import nb_seg as nb
-    # test는 이름 목록만 (이미지는 작업자가 읽음). 노트북 셀의 test 로드 한 줄만 바꾸고 나머지(시드·분할)는 그대로
     test_line = "TEST = load_unified(DATASET, 'test', CFG['n_test'])"
     assert data_src.count(test_line) == 1 and nb.CFG['n_test'] == 0
     exec(data_src.replace(test_line, "TEST = [dict(name=n) for n in list_ids(DATASET, 'test', UNI)]"), vars(nb))
@@ -112,7 +93,7 @@ def main():
     test_dir = os.path.join(root, f'{ds}_test')
     if ds == 'pascal':
         missing = [d['name'] for d in TEST if not os.path.exists(os.path.join(test_dir, d['name'] + '.png'))]
-        if missing:                                         # 없는 것만 한 장씩 읽어서 만듦
+        if missing:
             for i in range(0, len(missing), 50):
                 part = [dict(name=n, img=np.ascontiguousarray(nb.load_sample(ds, 'test', n, nb.UNI)[0][..., ::-1]))
                         for n in missing[i:i + 50]]
@@ -120,7 +101,7 @@ def main():
         print(f'    test 확률맵 {len(TEST)}장 준비됨', flush=True)
     REF = {id(d): (ds, 'val', d['name'], val_dir) for d in TUNE + VAL}
     REF.update({id(d): (ds, 'test', d['name'], test_dir) for d in TEST})
-    for d in TUNE + VAL:                                    # 주 프로세스 메모리 줄이기 (작업자가 디스크에서 다시 읽음)
+    for d in TUNE + VAL:
         for k in ('img', 'gts', 'gts_flat', 'seg', 'bnd'):
             d.pop(k, None)
 

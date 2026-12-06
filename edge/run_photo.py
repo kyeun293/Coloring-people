@@ -1,16 +1,7 @@
-"""
-run_photo.py: 내 사진 한 장에 Sobel / Canny / HED + 후처리를 적용해서 결과를 edge/results/ 에 저장
-
-사용:
-  python edge/run_photo.py 사진.jpg                      # 세 방법 모두
-  python edge/run_photo.py 사진.jpg --method hed         # 하나만 (sobel | canny | hed)
-  python edge/run_photo.py a.jpg b.jpg c.jpg            # 여러 장
-
-저장 파일 (사진 이름 끝 9자리 기준):
-  <이름>_compare.png    원본 / edge 맵 / 색칠판 / 칠한 예시
-  <이름>_hed_steps.png  HED 후처리 단계별 (HED를 돌린 경우)
-
-알고리즘은 edge_coloring.py(노트북 소스)의 0~3장을 그대로 불러와서 씀 → 노트북을 고치면 여기도 반영됨
+"""run_photo.py: 내 사진 한 장에 Sobel / Canny / HED + 후처리를 적용해서 결과를 edge/results/ 에 저장
+python edge/run_photo.py 사진.jpg                      # 세 방법 모두
+python edge/run_photo.py 사진.jpg --method hed         # 하나만 (sobel | canny | hed)
+python edge/run_photo.py a.jpg b.jpg c.jpg            # 여러 장
 """
 import argparse, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +31,6 @@ for photo in args.photos:
         region, steps = ns['edges_to_regions'](prob, **ns['PP'][det], return_steps=True)
         cols[det] = dict(prob=prob, book=ns['build_coloring_book'](img, region), steps=steps)
 
-    # 비교 그림 (행: edge 맵 / 색칠판 / 칠한 예시)
     n = len(cols) + 1
     fig, ax = plt.subplots(3, n, figsize=(4 * n, 3 * 4 * img.shape[0] / img.shape[1] + 1), squeeze=False)
     for a in ax.ravel():
@@ -56,7 +46,7 @@ for photo in args.photos:
     fig.savefig(os.path.join(OUT, f'{stem}_compare.png'), dpi=80)
     plt.close(fig)
 
-    if 'hed' in cols:   # HED 후처리 단계별
+    if 'hed' in cols:
         c = cols['hed']
         vis = [c['prob']] + [ns['random_colors'](v) if 'regions' in k else v for k, v in c['steps'].items()]
         vis.append(c['book']['line'])

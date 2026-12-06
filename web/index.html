@@ -5,50 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>coloring-people</title>
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js"></script>
-  <link rel="stylesheet" href="src/ui/style.css" />
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <video id="input-video" playsinline autoplay muted></video>
   <canvas id="main-canvas"></canvas>
-
-  <div id="mode-bar">
-    <button class="mode-btn active" data-mode="coloring">COLORING</button>
-    <button class="mode-btn" data-mode="demo">DEMO</button>
-    <button class="mode-btn" data-mode="collect">DATA COLLECT</button>
-  </div>
-
-  <div id="collect-panel" class="hidden">
-    <div id="collect-info">
-      <span id="collect-jutsu">술식: —</span>
-      <span id="collect-count">총 수집: 0개</span>
-    </div>
-    <div class="collect-settings">
-      <div style="flex:1"><label>카운트다운 (초)</label><input type="number" id="cfg-countdown" value="3" min="1" max="10" /></div>
-      <div style="flex:1"><label>녹화 시간 (초)</label><input type="number" id="cfg-duration" value="3" min="1" max="10" /></div>
-    </div>
-    <div id="jutsu-selector">
-      <button class="jutsu-btn" data-jutsu="boar">돼지 (亥)</button>
-      <button class="jutsu-btn" data-jutsu="rabbit">토끼 (卯)</button>
-      <button class="jutsu-btn" data-jutsu="rat">쥐 (子)</button>
-      <button class="jutsu-btn" data-jutsu="monkey">원숭이 (申)</button>
-      <button class="jutsu-btn" data-jutsu="dog">개 (戌)</button>
-      <button class="jutsu-btn" data-jutsu="snake">뱀 (巳)</button>
-      <button class="jutsu-btn" data-jutsu="o">O</button>
-      <button class="jutsu-btn" data-jutsu="x">X</button>
-      <button class="jutsu-btn" data-jutsu="none">none</button>
-    </div>
-    <button id="record-btn" disabled><span id="record-btn-icon">⏺</span><span id="record-btn-text">술식을 선택하세요</span></button>
-    <button id="undo-btn">↩ 마지막 녹화 취소</button>
-    <button id="save-btn">💾 CSV 저장</button>
-  </div>
-
-  <div id="countdown-overlay">
-    <div id="countdown-number">3</div>
-    <div id="countdown-label">포즈를 준비하세요</div>
-  </div>
-  <div id="record-indicator"><span class="rec-dot"></span>REC <span id="rec-jutsu-label"></span></div>
-  <div id="done-toast">✓ <span id="done-msg"></span></div>
-
   <script type="module" src="src/main.js"></script>
 </body>
 </html>

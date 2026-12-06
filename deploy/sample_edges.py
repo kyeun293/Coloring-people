@@ -1,13 +1,7 @@
-"""
-sample_edges.py — 엣지 검출 비교 샘플 이미지 만들기
-====================================================
-BSDS500 테스트 이미지마다 한 줄씩: 원본 | 정답(사람 주석) | TEED 그대로 | 후처리 | 후처리 + 선 잇기 | Sobel
-
-실행:
-  python3 ml/sample_edges.py                       # 기본 샘플 6장
-  python3 ml/sample_edges.py 189006 246009 ...     # 원하는 테스트 이미지 번호
-  python3 ml/sample_edges.py --model edge_v2       # 다른 모델 (ml/models/<model>.pt)
-출력: ml/samples/edge_samples.png (기본 모델) / ml/samples/edge_samples_<model>.png
+"""sample_edges.py — 엣지 검출 비교 샘플 이미지 만들기
+python deploy/sample_edges.py                    # 기본 샘플 6장
+python deploy/sample_edges.py 189006 246009 ...  # 테스트 이미지 번호 지정
+python deploy/sample_edges.py --model edge_v2    # deploy/models/<model>.pt
 """
 
 import os, sys
@@ -22,7 +16,7 @@ from edge_model import TED
 from train_edge import BSDS_DIR, MODEL_DIR, DEVICE, predict, sobel_baseline
 
 DEFAULT_IDS = ['189006', '246009', '230098', '100039', '108004', '226033']
-OUT_PATH = 'ml/samples/edge_samples.png'
+OUT_PATH = 'deploy/samples/edge_samples.png'
 FONT_PATHS = ['/System/Library/Fonts/AppleSDGothicNeo.ttc', '/System/Library/Fonts/Supplemental/AppleGothic.ttf']
 
 
@@ -33,7 +27,7 @@ def skeletonize(mask):
         changed = False
         for step in (0, 1):
             P = [img[1:-1, 1:-1], img[:-2, 1:-1], img[:-2, 2:], img[1:-1, 2:], img[2:, 2:],
-                 img[2:, 1:-1], img[2:, :-2], img[1:-1, :-2], img[:-2, :-2]]   # P1, P2..P9 (시계방향)
+                 img[2:, 1:-1], img[2:, :-2], img[1:-1, :-2], img[:-2, :-2]]
             nb = P[1:] + [P[1]]
             B = sum(P[1:9])
             A = sum(((nb[i] == 0) & (nb[i + 1] == 1)).astype(np.uint8) for i in range(8))
@@ -48,19 +42,14 @@ def skeletonize(mask):
             return img[1:-1, 1:-1].astype(bool)
 
 
-LINK_DIST  = 20   # 이을 최대 거리(px)
-LINK_ANGLE = 70   # 끝점↔끝점: 두 선의 진행 방향 허용 각도(°)
-RAY_ANGLE  = 20   # 끝점→선: 진행 방향 기준 부채꼴 반각(°)
-LINK_BACK  = 6    # 끝점 방향을 잴 때 선을 따라 거슬러 갈 거리(px)
+LINK_DIST  = 20
+LINK_ANGLE = 70
+RAY_ANGLE  = 20
+LINK_BACK  = 6
 
 
 def link_endpoints(skel, max_dist=LINK_DIST, max_angle=LINK_ANGLE, ray_angle=RAY_ANGLE, back=LINK_BACK):
-    """
-    끊긴 선 잇기 (가까운 것부터, 끝점당 한 번)
-      1) 끝점↔끝점: max_dist 안이고 두 선이 서로를 향해 뻗어 있으면(max_angle 안) 직선 연결
-      2) 끝점→선: 남은 끝점에서 진행 방향 ±ray_angle 부채꼴로 max_dist 안에 다른 선이 있으면 거기까지 연결 (T자 이음)
-    반환: (이은 뒤 뼈대, 새로 그은 픽셀)
-    """
+    """끊긴 선 잇기 (가까운 것부터, 끝점당 한 번)"""
     sk = skel.astype(np.uint8)
     h, w = sk.shape
     nb = cv2.filter2D(sk, -1, np.ones((3, 3), np.float32), borderType=cv2.BORDER_CONSTANT) - sk
@@ -84,12 +73,11 @@ def link_endpoints(skel, max_dist=LINK_DIST, max_angle=LINK_ANGLE, ray_angle=RAY
         path = trace(y, x, max(back, 2 * max_dist))
         cy, cx = path[min(back, len(path) - 1)]
         v = np.array([y - cy, x - cx], np.float32); n = np.linalg.norm(v)
-        info.append((v / n if n else None, set(path)))   # (진행 방향, 자기 선의 가까운 부분 — 자기 자신에 잇지 않게)
+        info.append((v / n if n else None, set(path)))
 
     out = sk.copy(); used = set()
     def draw(p, q): cv2.line(out, p[::-1], q[::-1], 1, 1)
 
-    # 1) 끝점 ↔ 끝점
     cos_lim = np.cos(np.deg2rad(max_angle)); pairs = []
     for i in range(len(ends)):
         for j in range(i + 1, len(ends)):
@@ -103,7 +91,6 @@ def link_endpoints(skel, max_dist=LINK_DIST, max_angle=LINK_ANGLE, ray_angle=RAY
         if i in used or j in used: continue
         used.update((i, j)); draw(ends[i], ends[j])
 
-    # 2) 끝점 → 선 (부채꼴 안에서 가장 가까운 선 픽셀)
     angles = np.deg2rad(np.linspace(-ray_angle, ray_angle, 9))
     for i, (y, x) in enumerate(ends):
         d0, own = info[i]
@@ -122,10 +109,7 @@ def link_endpoints(skel, max_dist=LINK_DIST, max_angle=LINK_ANGLE, ray_angle=RAY
 
 
 def clean_edges(prob, thresh=0.6, min_len=30, link=True):
-    """
-    사람이 그린 것처럼: 확실한 선만 → 작은 틈 메우기 → 1px 뼈대 → (선 끝 잇기) → 짧은 조각 제거
-    반환: (최종 선, 선 잇기로 새로 그은 픽셀)
-    """
+    """사람이 그린 것처럼: 확실한 선만 → 작은 틈 메우기 → 1px 뼈대 → (선 끝 잇기) → 짧은 조각 제거"""
     mask = (prob > thresh).astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     skel = skeletonize(mask)
@@ -167,13 +151,13 @@ def main():
         rgb = cv2.cvtColor(cv2.imread(f'{BSDS_DIR}/images/test/{name}.jpg'), cv2.COLOR_BGR2RGB)
         gts = scipy.io.loadmat(f'{BSDS_DIR}/groundTruth/test/{name}.mat')['groundTruth'][0]
         agree = np.mean([g['Boundaries'][0, 0].astype(np.float32) for g in gts], axis=0)
-        gt = cv2.dilate(agree, np.ones((2, 2), np.uint8))       # 1px 선이 축소 후에도 보이게
+        gt = cv2.dilate(agree, np.ones((2, 2), np.uint8))
         prob = predict(model, rgb)
         no_link, _ = clean_edges(prob, link=False)
         linked, added = clean_edges(prob, link=True)
         cells = [rgb, gray_to_rgb(gt), gray_to_rgb(prob), overlay(no_link, np.zeros_like(no_link)),
                  overlay(linked, added), gray_to_rgb(sobel_baseline(rgb))]
-        if rgb.shape[0] > rgb.shape[1]:                          # 세로 사진은 가로 크기에 맞춤
+        if rgb.shape[0] > rgb.shape[1]:
             cells = [cv2.resize(c, (481, 321)) for c in cells]
         rows.append(np.hstack([cv2.copyMakeBorder(c, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=(230, 230, 230))
                                for c in cells]))

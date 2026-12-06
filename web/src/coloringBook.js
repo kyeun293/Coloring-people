@@ -1,41 +1,19 @@
-/**
- * coloringBook.js — 캡쳐 이미지 → 색칠공부판 + 팔레트
- *
- * [엣지 모델 있을 때 — seg_final.py 튜닝 파이프라인]
- * 1. 사람 마스크(person)가 있으면 배경 엣지 약화 + 사람 외곽선 고정
- * 2. RGB → Lab 변환 및 Catté–Perona–Malik 비등방 확산 (pm_iters > 0일 때)
- * 3. 엣지 확률맵 가우시안 블러(edge_sigma) + 99퍼센타일 기준 정규화(g_ref=10)
- * 4. 양자화(levels) 후 지역 최소점(평지 포함) 기반 Watershed 초기 과분할
- * 5. RAG(Region Adjacency Graph)로 경계 엣지/색상 비용이 낮은 구역부터 nRegions개까지 병합
- * 6. Lab k-means(+채도 가중)로 팔레트 생성, 구역 대표색 = 구역 안에서 가장 많이 쓰인 팔레트 색 / 구역 경계선 + 정리된 장식선
- *
- * [사람 부위 분할(parts)이 있을 때 — 선택]
- * - 부위(머리카락·얼굴 피부·몸 피부·옷·기타) 경계를 엣지로 심고, RAG 병합 때 "다른 부위끼리는 합치지 않음"
- *   → 그림자·조명으로 쪼개지거나, 머리카락과 얼굴이 한 덩어리가 되는 일이 줄고 사람이 그린 색칠공부 같은 구역이 나옴
- *
- * [엣지 모델 없을 때 — fallback]
- * - 기존 k-means 기반 분할로 자동 대체
- */
-
+// 캡처 이미지 → 색칠판(구역·선) + 팔레트. 엣지 모델이 없으면 k-means로 대체
 import { EDGE_NAME } from './edgeModel.js';
 
-// ── 노트북 튜닝 결과 설정 (best_params.json의 ws.config 값을 여기에 반영) ──
+// segmentation/ 노트북 튜닝값
 const WS_CFG = {
-  pm_iters: 0,          // Perona–Malik 확산 반복 횟수 (0이면 생략)
-  pm_K: 3.0,            // 확산 경계 보존 임계값
-  levels: 96,           // Watershed 양자화 단계 수
-  cost: 'edge',         // 병합 비용: 'edge' | 'ward_edge' | 'ward' | 'ward_sqrt' | 'color_edge' | 'color'
-  beta: 4.0,            // 경계 엣지 가중치
-  edge_sigma: 2.0,      // 엣지 맵 블러(튜닝값). 선 끊김은 장식선 쪽 문제라 이 값과 무관 — 3.0은 경계 위치만 흐려짐
-  min_area_ratio: 0.002,  // 병합 전 최소 구역 면적 비율
+  pm_iters: 0,
+  pm_K: 3.0,
+  levels: 96,
+  cost: 'edge',
+  beta: 4.0,
+  edge_sigma: 2.0,
+  min_area_ratio: 0.002,
 };
-const N_REGIONS = 10;   // 목표 구역 수 (색칠판을 더 세밀하게 나누려면 60~100으로 증가)
+const N_REGIONS = 10;
 
-// ── 엣지 모델별 덮어쓰기 (?edge=dexined일 때만) ──
-// 위 WS_CFG·DECOR_* 는 HED 확률맵 기준. DexiNed는 ml/tune_ws_dexined.py로 같은 노트북(v6) 랜덤 서치를 다시 돌린 값.
-//   BSDS test Covering: 기본 설정 0.527 → 튜닝 0.550 (참고: HED 튜닝 0.618)
-//   min_area_ratio는 HED와 같이 앱 값(0.002) 유지 (노트북 선택값 0.0003은 색칠판엔 너무 잘게 남음)
-//   장식선: HED(σ=2 블러)에서 0.40/0.20 이상인 픽셀 비율(16.8%/28.3%)과 같은 비율이 되는 DexiNed 값 → 0.42/0.22
+// HED 기준 튜닝값과 다른 모델별 설정
 const EDGE_OVERRIDES = {
   dexined: {
     ws: { pm_iters: 15, pm_K: 15.0, levels: 160, cost: 'color_edge', beta: 4.0, edge_sigma: 1.0 },
@@ -45,28 +23,25 @@ const EDGE_OVERRIDES = {
 const OVR = EDGE_OVERRIDES[EDGE_NAME] || {};
 const WS_CFG_ACTIVE = { ...WS_CFG, ...(OVR.ws || {}) };
 
-// 장식선 / 사람 마스크 파라미터
-// 장식선(눈·코·입·주름 등): 블러 → 히스테리시스 → 골격화 → 가지(spur) 제거 → 끊긴 곳 잇기 → 짧은 조각 버리기
-const DECOR_SIGMA   = 2.0;    // 엣지 맵 블러. 클수록 선이 매끈해지고(우글우글↓) 가는 디테일은 줄어듦
-const DECOR_HI      = 0.40;   // 이 값 이상이면 "확실한 선" 시작점
-const DECOR_LO      = 0.20;   // 확실한 선에 이어져 있으면 이 값까지는 선으로 이어 붙임(끊김↓)
-const DECOR_SPUR    = 10;     // 이보다 짧은 곁가지 제거(px)
-const DECOR_MIN_LEN = 60;     // 이보다 짧은 장식선 조각은 버림(px). 작게 하면 디테일↑ 잔선↑
-const PART_BOUNDARY = 1.0;   // 부위 경계에 심는 엣지 강도(1.0 = 사람 외곽선과 같은 세기)
-const PART_CLASSES  = 6;     // 0 배경, 1 머리카락, 2 몸 피부, 3 얼굴 피부, 4 옷, 5 기타
-const LINE_THICK    = 2;      // 선 굵기(1|2). 2면 대각선 틈이 없어 확대해도 끊겨 보이지 않음
+const DECOR_SIGMA   = 2.0;
+const DECOR_HI      = 0.40;
+const DECOR_LO      = 0.20;
+const DECOR_SPUR    = 10;
+const DECOR_MIN_LEN = 60;
+const PART_BOUNDARY = 1.0;
+const PART_CLASSES  = 6;
+const LINE_THICK    = 2;
 
-// 팔레트: Lab k-means + 채도 가중치(어두운/무채색이 대표색을 독식하지 않게)
-const CHROMA_W       = 40;    // 가중치 = 1 + 채도/CHROMA_W. 작을수록 선명한 색을 더 우대
-const PALETTE_MIN_DE = 12;    // 이 거리(ΔE) 안의 비슷한 색은 하나로
-const PALETTE_SAT    = 1.05;  // 팔레트 채도 보정(1.0 = 끄기)
-const PALETTE_VAL    = 2.0;  // 팔레트 밝기 보정(1.0 = 끄기)
-const BG_EDGE     = 0.5;   // 사람 바깥(배경) 엣지에 곱하는 값
-const PERSON_PAD  = 4;     // 사람 마스크 가장자리 오차 허용(px)
-const LINK_DIST   = 20;    // 장식선 끊긴 곳을 이을 최대 거리(px)
-const LINK_ANGLE  = 70;    // 끝점↔끝점 허용 각도(°)
-const RAY_ANGLE   = 20;    // 끝점→선 부채꼴 반각(°)
-const LINK_BACK   = 6;     // 끝점 방향 측정 거리(px)
+const CHROMA_W       = 40;
+const PALETTE_MIN_DE = 12;
+const PALETTE_SAT    = 1.05;
+const PALETTE_VAL    = 2.0;
+const BG_EDGE     = 0.5;
+const PERSON_PAD  = 4;
+const LINK_DIST   = 20;
+const LINK_ANGLE  = 70;
+const RAY_ANGLE   = 20;
+const LINK_BACK   = 6;
 
 export function buildColoringBook(
   imageData,
@@ -78,30 +53,25 @@ export function buildColoringBook(
   let regionMap, count, palette, regionColors = null;
 
   if (edges) {
-    // 1. 사람 마스크 보정 (사람 분할이 없고 부위 분할만 있으면 부위 지도에서 사람 영역을 얻음)
     const personEff = person || (parts ? partsToPerson(parts) : null);
     let edgeProb = personEff ? applyPersonMask(edges, personEff, w, h) : edges;
-    if (parts) edgeProb = addPartBoundaries(edgeProb, parts, w, h);   // 부위 경계를 강한 엣지로
+    if (parts) edgeProb = addPartBoundaries(edgeProb, parts, w, h);
 
-    // 2. Watershed + RAG 병합 (seg_final.py 동일 로직)
     const p = cfg ? { ...WS_CFG_ACTIVE, ...cfg } : WS_CFG_ACTIVE;
     const seg = segmentWatershedRAG(data, w, h, edgeProb, nRegions, p, parts);
     regionMap = seg.regionMap;
     count = seg.count;
 
-    // 3. 각 구역의 양자화 최빈색(mode) 계산 후 UI 팔레트 추출
     const colorInfo = extractRegionModePalette(data, regionMap, count, Math.max(K, 10));
     palette = colorInfo.palette;
     regionColors = colorInfo.regionColors;
   } else {
-    // 엣지 모델 로드 실패 시 기존 k-means 방식으로 안전하게 fallback
     const fb = buildKMeansFallback(data, w, h, K, minAreaRatio);
     regionMap = fb.regionMap;
     count = fb.count;
     palette = fb.palette;
   }
 
-  // 4. 구역별 픽셀 목록 (CSR 포맷 — fillAt 빠른 채우기용)
   const sizes = new Int32Array(count);
   for (let i = 0; i < N; i++) sizes[regionMap[i]]++;
   const regionStart = new Int32Array(count + 1);
@@ -110,7 +80,6 @@ export function buildColoringBook(
   const cursor = regionStart.slice(0, count);
   for (let i = 0; i < N; i++) regionPixels[cursor[regionMap[i]]++] = i;
 
-  // 5. 경계선 추출 + 모델 강한 선(눈·코·입 등) 장식선 추가
   const line = new Uint8Array(N);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -126,11 +95,10 @@ export function buildColoringBook(
   }
 
   const board = new ColoringBoard(w, h, regionMap, regionStart, regionPixels, line, palette);
-  board.regionColors = regionColors; // 구역별 대표색(자동 채우기/미리보기 확장용)
+  board.regionColors = regionColors;
   return board;
 }
 
-/** 색칠판 상태 + 그리기용 캔버스 */
 export class ColoringBoard {
   constructor(w, h, regionMap, regionStart, regionPixels, line, palette) {
     Object.assign(this, { w, h, regionMap, regionStart, regionPixels, line, palette });
@@ -147,7 +115,6 @@ export class ColoringBoard {
     this.ctx.putImageData(this.image, 0, 0);
   }
 
-  /** u, v: 색칠판 안의 상대 위치 (0~1) */
   fillAt(u, v, [r, g, b]) {
     if (u < 0 || u >= 1 || v < 0 || v >= 1) return false;
     const id = this.regionMap[Math.floor(v * this.h) * this.w + Math.floor(u * this.w)];
@@ -162,24 +129,18 @@ export class ColoringBoard {
   }
 }
 
-// ── Watershed + RAG 병합 파이프라인 (seg_final.py 이식) ───────────────────
-
 function segmentWatershedRAG(rgba, w, h, edgeProb, nRegions, p, parts = null) {
   const N = w * h;
 
-  // 1. RGB → Lab 및 Perona-Malik 확산
   let labs = rgbToLab(rgba, N);
   if (p.pm_iters > 0) {
     labs = pmDiffuse(labs, w, h, p.pm_iters, p.pm_K, 0.2);
   }
 
-  // 2. 엣지 확률맵 정규화 (sigma 블러 → 99퍼센타일 = g_ref=10.0)
   const grad = getNormalizedGrad(edgeProb, w, h, p.edge_sigma, 10.0);
 
-  // 3. 양자화 + 지역 최소점 기반 Watershed 과분할
   const initLabels = wsInit(grad, w, h, p.levels);
 
-  // 4. RAG 병합으로 nRegions개까지 통합 (부위 지도가 있으면 같은 부위끼리만 병합)
   const minArea = Math.floor(N * (p.min_area_ratio || 0));
   const groups = parts ? groupsFromParts(initLabels, parts) : null;
   return runRAG(initLabels, w, h, labs, grad, {
@@ -192,7 +153,6 @@ function segmentWatershedRAG(rgba, w, h, edgeProb, nRegions, p, parts = null) {
   });
 }
 
-/** sRGB RGBA(Uint8) → CIE Lab (Float32Array, 길이 3*N) */
 function rgbToLab(rgba, N) {
   const lin = new Float32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -219,7 +179,6 @@ function rgbToLab(rgba, N) {
   return lab;
 }
 
-/** Catté–Perona–Malik 비등방 확산 */
 function pmDiffuse(lab, w, h, iters, K, lam = 0.2) {
   const N = w * h;
   const invK2 = 1.0 / (K * K);
@@ -229,7 +188,6 @@ function pmDiffuse(lab, w, h, iters, K, lam = 0.2) {
   const s = new Float32Array(N * 3);
 
   for (let it = 0; it < iters; it++) {
-    // [0.25, 0.5, 0.25] 분리 블러 (s 계산)
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const x0 = x > 0 ? x - 1 : 0;
@@ -247,7 +205,6 @@ function pmDiffuse(lab, w, h, iters, K, lam = 0.2) {
       }
     }
 
-    // 4방향 전도도 누적
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const i = (y * w + x) * 3;
@@ -275,7 +232,6 @@ function pmDiffuse(lab, w, h, iters, K, lam = 0.2) {
   return a;
 }
 
-/** 엣지 확률맵(0~1) 가우시안 블러 + 99퍼센타일을 gRef(10.0)로 정규화 */
 function getNormalizedGrad(edgeProb, w, h, sigma, gRef = 10.0) {
   const N = w * h;
   let e = new Float32Array(N);
@@ -341,7 +297,6 @@ function percentile99(arr) {
   return lo === hi ? sorted[lo] : sorted[lo] * (hi - idx) + sorted[hi] * (idx - lo);
 }
 
-/** 양자화 + 평지 포함 지역 최소점 시드 기반 Watershed 과분할 */
 function wsInit(grad, w, h, levels) {
   const N = w * h;
   let maxG = 0;
@@ -355,7 +310,6 @@ function wsInit(grad, w, h, levels) {
     q[i] = Math.min(levels - 1, Math.floor(grad[i] * scale));
   }
 
-  // 1. 4방향 평지(동일 q값 연결 요소) 단위 지역 최소점 검출
   const labels = new Int32Array(N).fill(-1);
   const visited = new Uint8Array(N);
   const queue = new Int32Array(N);
@@ -405,7 +359,6 @@ function wsInit(grad, w, h, levels) {
     return labels;
   }
 
-  // 2. 레벨별 버킷 큐로 Watershed 범람
   const buckets = Array.from({ length: levels }, () => []);
   const pushNb = (nb, lbl, curLv) => {
     if (labels[nb] === -1) {
@@ -415,9 +368,6 @@ function wsInit(grad, w, h, levels) {
     }
   };
 
-  // 마커 픽셀을 "자기 레벨" 버킷에 넣어 레벨 순서대로 확장시킨다 (skimage watershed와 같은 규칙).
-  // (예전처럼 시작할 때 모든 마커가 이웃을 한꺼번에 차지하면, 높은 곳의 작은 마커가
-  //  낮은 분지의 픽셀을 가로채서 평지에 세로줄 같은 가짜 경계가 생긴다)
   for (let i = 0; i < N; i++) {
     if (labels[i] !== -1) buckets[q[i]].push(i);
   }
@@ -440,7 +390,6 @@ function wsInit(grad, w, h, levels) {
   return labels;
 }
 
-/** RAG(Region Adjacency Graph) 병합 */
 function runRAG(initLabels, w, h, labs, grad, { mode, beta, gRef, targetRegions, minArea, groups = null }) {
   const N = w * h;
   let R = 0;
@@ -456,7 +405,6 @@ function runRAG(initLabels, w, h, labs, grad, { mode, beta, gRef, targetRegions,
     s2[r] += labs[i * 3 + 2];
   }
 
-  // 인접 그래프 구축: adj[r] = Map(neighbor -> [boundaryLen, boundaryGradSum])
   const adj = Array.from({ length: R }, () => new Map());
   const addEdge = (a, b, g) => {
     let e = adj[a].get(b);
@@ -507,13 +455,11 @@ function runRAG(initLabels, w, h, labs, grad, { mode, beta, gRef, targetRegions,
     if (mode === 'ward_sqrt')  return (Math.sqrt(aw) * dE2 + 1e-3 * mn) * ef;
     if (mode === 'color')      return dE2 + 1e-3 / mn;
     if (mode === 'color_edge') return dE2 * ef + 1e-3 / mn;
-    return (aw * dE2 + 1e-3 * mn) * ef; // ward_edge
+    return (aw * dE2 + 1e-3 * mn) * ef;
   };
 
-  // groups가 있으면 같은 그룹(부위)끼리만 병합 후보로 삼는다 (합쳐진 구역은 더 큰 쪽의 그룹을 유지)
   const okPair = (a, b) => !groups || groups[a] === groups[b];
 
-  // 최소 힙
   const heap = [];
   const heapPush = item => {
     heap.push(item);
@@ -576,7 +522,6 @@ function runRAG(initLabels, w, h, labs, grad, { mode, beta, gRef, targetRegions,
     }
   };
 
-  // 작은 구역 선행 병합 (minArea > 0일 때)
   if (minArea > 0) {
     const small = [];
     for (let r = 0; r < R; r++) if (area[r] < minArea && adj[r].size > 0) small.push(r);
@@ -589,13 +534,12 @@ function runRAG(initLabels, w, h, labs, grad, { mode, beta, gRef, targetRegions,
           if (c < anyCost) { anyCost = c; anyNb = nb; }
           if (okPair(r, nb) && c < bestCost) { bestCost = c; bestNb = nb; }
         }
-        if (bestNb === -1) bestNb = anyNb;   // 같은 부위 이웃이 없는 아주 작은 구역은 어쩔 수 없이 이웃에 흡수
+        if (bestNb === -1) bestNb = anyNb;
         if (bestNb !== -1) mergeRegions(r, bestNb, false);
       }
     }
   }
 
-  // 초기 힙 구성
   for (let i = 0; i < R; i++) {
     if (!alive[i]) continue;
     for (const [j, e] of adj[i]) {
@@ -603,7 +547,6 @@ function runRAG(initLabels, w, h, labs, grad, { mode, beta, gRef, targetRegions,
     }
   }
 
-  // targetRegions까지 병합
   while (count > targetRegions && heap.length > 0) {
     const { i, j, vi, vj } = heapPop();
     if (alive[i] && alive[j] && ver[i] === vi && ver[j] === vj) {
@@ -611,7 +554,6 @@ function runRAG(initLabels, w, h, labs, grad, { mode, beta, gRef, targetRegions,
     }
   }
 
-  // 최종 구역 번호 0..finalCount-1 로 압축
   const findRoot = x => {
     while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
     return x;
@@ -633,7 +575,6 @@ function mulberry32(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
-/** 샘플 픽셀 Lab 가중 k-means (k-means++ 초기화, 시드 고정이라 같은 사진이면 항상 같은 결과) */
 function kmeansLab(lab, wt, samples, K, iters) {
   const rnd = mulberry32(20240607), S = samples.length;
   K = Math.min(K, S);
@@ -667,7 +608,7 @@ function kmeansLab(lab, wt, samples, K, iters) {
   return { C, K };
 }
 
-function tweakColor([r, g, b]) {           // HSV에서 채도·밝기만 살짝 보정 (PALETTE_SAT/VAL = 1.0이면 원색 그대로)
+function tweakColor([r, g, b]) {
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
   let hh = 0;
   if (d) hh = mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
@@ -676,12 +617,6 @@ function tweakColor([r, g, b]) {           // HSV에서 채도·밝기만 살짝
   return [Math.round(f(5)), Math.round(f(3)), Math.round(f(1))];
 }
 
-/**
- * 팔레트 + 구역 대표색
- *  - 팔레트: 사진 전체를 Lab k-means(채도 가중)로 나눈 대표색 (구역 수와 무관, 비슷한 색은 합침)
- *  - 구역 대표색: 구역 안 픽셀을 팔레트 색으로 분류해 (채도 가중) 가장 많이 나온 색
- *  (예전 16-bin 최빈색은 어두운 색이 한 bin에 몰려 큰 구역에서 항상 검정이 뽑히는 문제가 있었음)
- */
 function extractRegionModePalette(rgba, regionMap, count, maxPalette = 10) {
   const N = regionMap.length, lab = rgbToLab(rgba, N), wt = new Float32Array(N);
   for (let i = 0; i < N; i++) wt[i] = 1 + Math.hypot(lab[i * 3 + 1], lab[i * 3 + 2]) / CHROMA_W;
@@ -695,7 +630,6 @@ function extractRegionModePalette(rgba, regionMap, count, maxPalette = 10) {
     for (let k = 0; k < nk; k++) { const dl = lab[i * 3] - cs[k * 3], da = lab[i * 3 + 1] - cs[k * 3 + 1], db = lab[i * 3 + 2] - cs[k * 3 + 2], d = dl * dl + da * da + db * db; if (d < bd) { bd = d; best = k; } }
     return best;
   };
-  // 전체 픽셀을 분류해 클러스터별 평균 RGB·면적 계산
   const area = new Float64Array(K), rs = new Float64Array(K), gs = new Float64Array(K), bs = new Float64Array(K);
   for (let i = 0; i < N; i++) { const k = nearest(C, K, i); area[k]++; rs[k] += rgba[i * 4]; gs[k] += rgba[i * 4 + 1]; bs[k] += rgba[i * 4 + 2]; }
   const order = [...Array(K).keys()].filter(k => area[k] >= N * 0.003).sort((a, b) => area[b] - area[a]);
@@ -709,7 +643,6 @@ function extractRegionModePalette(rgba, regionMap, count, maxPalette = 10) {
   keep.forEach((k, j) => { pc[j * 3] = C[k * 3]; pc[j * 3 + 1] = C[k * 3 + 1]; pc[j * 3 + 2] = C[k * 3 + 2]; });
   const palette = keep.map(k => tweakColor([rs[k] / area[k], gs[k] / area[k], bs[k] / area[k]]));
 
-  // 구역별: 구역 안 픽셀을 팔레트로 분류 → (채도 가중) 최다 색
   const P = keep.length, votes = new Float64Array(count * P);
   for (let i = 0; i < N; i++) votes[regionMap[i] * P + nearest(pc, P, i)] += wt[i];
   const regionColors = new Array(count);
@@ -720,8 +653,6 @@ function extractRegionModePalette(rgba, regionMap, count, maxPalette = 10) {
   }
   return { palette, regionColors };
 }
-
-// ── Fallback (엣지 모델이 없을 때 기존 k-means 방식) ─────────────────────────
 
 function buildKMeansFallback(rgba, w, h, K, minAreaRatio) {
   const N = w * h;
@@ -914,8 +845,6 @@ function relabel(map, uf) {
   return { regionMap, count };
 }
 
-// ── 사람 마스크 & 장식선 유틸리티 (기존 coloringBook.js 기능 유지) ───────────
-
 function maxFilter(src, w, h, r) {
   const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
@@ -935,14 +864,12 @@ function maxFilter(src, w, h, r) {
   return out;
 }
 
-/** 부위 지도 → 사람 확률(0/1) */
 function partsToPerson(parts) {
   const o = new Float32Array(parts.length);
   for (let i = 0; i < parts.length; i++) o[i] = parts[i] !== 0 ? 1 : 0;
   return o;
 }
 
-/** 부위가 바뀌는 곳(머리카락|얼굴, 얼굴|옷 …)을 강한 엣지로 심어서 watershed가 그 선을 따라 나뉘게 함 */
 function addPartBoundaries(edges, parts, w, h) {
   const N = w * h, out = Float32Array.from(edges);
   for (let y = 0; y < h; y++) {
@@ -955,7 +882,6 @@ function addPartBoundaries(edges, parts, w, h) {
   return out;
 }
 
-/** watershed 초기 구역마다 가장 많이 겹치는 부위를 그 구역의 그룹으로 */
 function groupsFromParts(init, parts) {
   const N = init.length;
   let R = 0;
@@ -1088,7 +1014,6 @@ function linkEndpoints(m, w, h) {
   });
 }
 
-/** 히스테리시스: hi 이상인 픽셀에서 시작해 lo 이상으로 이어진 픽셀을 모두 선으로 (끊김 방지) */
 function hysteresis(src, w, h, lo, hi) {
   const N = w * h, out = new Uint8Array(N), stack = new Int32Array(N);
   let sp = 0;
@@ -1105,7 +1030,6 @@ function hysteresis(src, w, h, lo, hi) {
   return out;
 }
 
-/** 골격의 곁가지 제거: 끝점을 L번 깎은 뒤, 남은 선의 끝에서만 원래 골격을 따라 L만큼 되살림 */
 function pruneSpurs(m, w, h, L) {
   const N = w * h, orig = m.slice();
   const nb = (a, i) => {
@@ -1144,10 +1068,10 @@ function pruneSpurs(m, w, h, L) {
 function addDecorLines(line, edges, w, h, minLen) {
   const N = w * h;
   const nearBoundary = maxFilter(Float32Array.from(line), w, h, 2);
-  const es = DECOR_SIGMA > 0 ? gaussianBlur2D(edges, w, h, DECOR_SIGMA) : edges;   // 블러 → 선이 매끈해짐
-  const keep = hysteresis(es, w, h, OVR.decor?.lo ?? DECOR_LO, OVR.decor?.hi ?? DECOR_HI);                           // 히스테리시스 → 끊김 감소
+  const es = DECOR_SIGMA > 0 ? gaussianBlur2D(edges, w, h, DECOR_SIGMA) : edges;
+  const keep = hysteresis(es, w, h, OVR.decor?.lo ?? DECOR_LO, OVR.decor?.hi ?? DECOR_HI);
   skeletonize(keep, w, h);
-  if (DECOR_SPUR > 0) pruneSpurs(keep, w, h, DECOR_SPUR);                           // 곁가지 제거 → 우글거림 감소
+  if (DECOR_SPUR > 0) pruneSpurs(keep, w, h, DECOR_SPUR);
   linkEndpoints(keep, w, h);
   for (let i = 0; i < N; i++) if (nearBoundary[i]) keep[i] = 0;
 

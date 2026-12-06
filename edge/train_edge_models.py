@@ -1,21 +1,8 @@
-"""
-train_edge_models.py: A(edge detection) 모델 4종 파인튜닝 — HED, PiDiNet, TEED, DexiNed (담당: Yeeun)
-
-공통 설정 (모델끼리 공정하게 비교하려고 모두 같게):
-- 시작점: 각 모델의 공개 사전학습 가중치 (MODELS.md). HED는 Caffe 가중치를 PyTorch VGG16 HED로 옮겨서 시작
-- 데이터: EdgeDataset('train', bsds+pascal, augmentation, crop 320, BSDS 5번 반복) — data/edge_datasets.py
-- 손실: rcf_loss (RCF 표준, side output + fuse 전부 더함)
-- 최적화: Adam, 모델별 학습률 (LR), 마지막 30%에서 학습률 ×0.1
-- 검증: --val-every 스텝마다 BSDS val ODS (EdgeEvaluator, 빠른 확인용 임계값 19개) → 가장 좋은 걸 best.pt로 저장
-- 추론 전처리는 노트북(edge_coloring.py)의 detect_*와 같음 → eval_edge.py에서 '<model>_ft'로 바로 평가
-
-이어서 돌리기: results/edge_train/<model>/last.pt를 자주 저장해요. 끊기면 같은 명령을 다시 실행하면 이어서 돌아가요.
-
-사용:
-  python edge/train_edge_models.py --model teed                       # 하나씩
-  python edge/train_edge_models.py --model all                        # 4개 차례로 (끝난 모델은 건너뜀)
-  python edge/train_edge_models.py --model hed --bench 5              # 학습 1스텝 시간만 재기
-  python edge/eval_edge.py --models hed_ft pidinet_ft teed_ft dexined_ft --splits val
+"""train_edge_models.py: A(edge detection) 모델 4종 파인튜닝 — HED, PiDiNet, TEED, DexiNed (담당: Yeeun)
+python edge/train_edge_models.py --model teed                       # 하나씩
+python edge/train_edge_models.py --model all                        # 4개 차례로 (끝난 모델은 건너뜀)
+python edge/train_edge_models.py --model hed --bench 5              # 학습 1스텝 시간만 재기
+python edge/eval_edge.py --models hed_ft pidinet_ft teed_ft dexined_ft --splits val
 """
 import argparse, json, math, os, sys, time
 
@@ -24,7 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-try:   # Windows SSL 인증서 오류 대비 (eval_edge.py와 같음)
+try:
     import truststore
     truststore.inject_into_ssl()
 except ImportError:
@@ -35,18 +22,14 @@ sys.path.insert(0, os.path.join(HERE, 'data'))
 TRAIN_OUT = os.path.join(os.environ.get('EDGE_OUT', os.path.join(HERE, 'results')), 'edge_train')
 DEV = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-MODELS = ['teed', 'pidinet', 'hed', 'dexined']   # 'all'일 때 순서: 빠른 것부터
+MODELS = ['teed', 'pidinet', 'hed', 'dexined']
 NORM = {'hed': 'bgr_mean', 'pidinet': 'imagenet_rgb', 'teed': 'bgr_mean', 'dexined': 'bgr_mean'}
 LR = {'hed': 1e-5, 'pidinet': 1e-4, 'teed': 1e-4, 'dexined': 1e-5}
-# 기본 학습 길이 (스텝, 배치 8). train 1바퀴 = (BSDS 200×5 + PASCAL 2,499) / 8 ≈ 437 스텝
 ITERS = {'hed': 6000, 'pidinet': 6000, 'teed': 6000, 'dexined': 6000}
 
 
-# ── HED (PyTorch, Caffe 가중치 이식) ─────────────────────
 class HED(nn.Module):
-    """Xie & Tu 2015. Caffe 원본(deploy.prototxt) 구조를 그대로 따름:
-    conv1_1 pad 35 → VGG16 conv1~5 (pool은 ceil) → 단계별 1×1 score → 고정 bilinear deconv(×2,4,8,16)
-    → 가운데 crop (노트북 OpenCV CropLayer와 같은 규칙) → fuse 1×1 conv(5→1)"""
+    """Xie & Tu 2015. Caffe 원본(deploy.prototxt) 구조를 그대로 따름:"""
     CFG = [[64, 64], [128, 128], [256, 256, 256], [512, 512, 512], [512, 512, 512]]
 
     def __init__(self):
@@ -62,7 +45,7 @@ class HED(nn.Module):
             self.scores.append(nn.Conv2d(c, 1, 1))
             up = nn.ConvTranspose2d(1, 1, 2 ** (i + 1), stride=2 ** i, bias=False) if i else nn.Identity()
             if i:
-                up.weight.requires_grad_(False)   # Caffe 원본도 lr_mult 0 (고정 bilinear)
+                up.weight.requires_grad_(False)
             self.ups.append(up)
         self.fuse = nn.Conv2d(5, 1, 1)
 
@@ -82,7 +65,7 @@ class HED(nn.Module):
         convs = [m for st in self.stages for m in st if isinstance(m, nn.Conv2d)]
         names = [f'conv{i + 1}_{j + 1}' for i, chs in enumerate(self.CFG) for j in range(len(chs))]
         pairs = list(zip(convs, names)) + [(s, f'score-dsn{i + 1}') for i, s in enumerate(self.scores)] + [(self.fuse, 'new-score-weighting')]
-        alias = {'score-dsn1': 'score-dsn1-up', 'new-score-weighting': 'upscore-fuse'}   # OpenCV는 일부 레이어를 출력(top) 이름으로 부름
+        alias = {'score-dsn1': 'score-dsn1-up', 'new-score-weighting': 'upscore-fuse'}
         layer_names = set(net.getLayerNames())
         for m, name in pairs:
             name = name if name in layer_names else alias[name]
@@ -98,7 +81,6 @@ class HED(nn.Module):
         return self
 
 
-# ── 모델 만들기 + 학습용 출력(logit 리스트) + 평가용 추론 ──────
 class Net:
     """net: 학습할 nn.Module / logits(x): 학습용 logit 리스트 / predict(img BGR) → (H,W) 0~1 (노트북 전처리와 같음)"""
 
@@ -107,7 +89,7 @@ class Net:
         if name == 'hed':
             self.net = HED().load_caffe(ns['HED_PROTO'], ns['HED_MODEL'])
         else:
-            self.net = ns[f'{name}_net']           # 노트북이 공개 가중치로 만들어 둔 모델
+            self.net = ns[f'{name}_net']
         self.net.to(DEV)
 
     def logits(self, x):
@@ -115,11 +97,11 @@ class Net:
         if n == 'hed':
             return self.net(x)
         if n == 'teed':
-            return self.net(x)                     # [side 3개, fuse] logit
+            return self.net(x)
         if n == 'dexined':
-            feats = self.net.get_features(x)       # side 6개 logit
+            feats = self.net.get_features(x)
             return feats + [self.net.block_cat(torch.cat(feats, 1))]
-        if n == 'pidinet':                         # PiDiNet은 sigmoid가 적용된 확률을 내므로 logit으로 되돌림
+        if n == 'pidinet':
             return [torch.logit(p.clamp(1e-6, 1 - 1e-6)) for p in self.net(x)]
 
     @torch.no_grad()
@@ -129,7 +111,6 @@ class Net:
             x = (img.astype(np.float32) - np.array(self.ns['HED_MEAN'], np.float32)).transpose(2, 0, 1)[None]
             out = torch.sigmoid(self.net(torch.from_numpy(x).to(DEV))[-1])
             return out[0, 0].cpu().numpy().astype(np.float32)
-        # 노트북의 detect_*는 자기 전역의 <name>_net을 쓰므로, 그 자리에 이 모델을 잠깐 끼워서 호출하고 되돌림
         fn = self.ns[f'detect_{self.name}']
         g, key = fn.__globals__, f'{self.name}_net'
         old, g[key] = g[key], self.net
@@ -152,7 +133,6 @@ def build(name, ns, ckpt=None):
     return m
 
 
-# ── 검증 (BSDS val ODS) ─────────────────────────────────
 def _val_one(a):
     prob, bnd, nthresh = a
     from evaluation import EdgeEvaluator
@@ -166,7 +146,7 @@ def validate(model, ids, pool, nthresh):
     for i in ids:
         img, _, bnd = load_sample('bsds', 'val', i)
         p = np.clip(model.predict(img), 0, 1)
-        jobs.append((np.round(p * 255).astype(np.uint8).astype(np.float32) / 255, bnd, nthresh))   # eval_edge.py와 같은 8비트 저장
+        jobs.append((np.round(p * 255).astype(np.uint8).astype(np.float32) / 255, bnd, nthresh))
     ev = EdgeEvaluator(nthresh=nthresh)
     ev.counts = pool.map(_val_one, jobs) if pool else [_val_one(j) for j in jobs]
     ev.ids = list(ids)
@@ -174,7 +154,6 @@ def validate(model, ids, pool, nthresh):
     return ev.summary()
 
 
-# ── 학습 ───────────────────────────────────────────────
 def train(name, args, ns):
     from torch.utils.data import DataLoader
     from edge_datasets import EdgeDataset, rcf_loss
@@ -208,9 +187,9 @@ def train(name, args, ns):
     def save(path, extra=None):
         torch.save(dict(model=net.state_dict(), opt=opt.state_dict(), step=step, best=best, log=log,
                         model_name=name, norm=NORM[name], **(extra or {})), path + '.tmp')
-        os.replace(path + '.tmp', path)          # 저장 중에 끊겨도 기존 파일이 깨지지 않게
+        os.replace(path + '.tmp', path)
 
-    if step == 0 and not args.bench:              # 학습 전 점수 (사전학습 가중치 그대로) 기록
+    if step == 0 and not args.bench:
         s = validate(model, val_ids, pool, args.val_nthresh)
         best = s['ODS']; log.append(dict(step=0, ODS=s['ODS'], OIS=s['OIS'], AP=s['AP']))
         save(os.path.join(out, 'best.pt')); save(last)

@@ -1,19 +1,7 @@
-"""
-compare_ft.py: 공개 가중치 vs 파인튜닝(best.pt / last.pt) edge 맵 비교 그림
-
-이미지 한 장당 PNG 하나 → results/edge_eval/compare_ft/<dataset>_<split>_<id>.png
-  행 = 모델 (HED, PiDiNet, TEED, DexiNed), 열 = 공개 | ft (best) | ft (last)
-  맨 위 행 = 원본, GT 경계(주석자 겹침)
-  각 칸 제목의 F = 그 이미지의 최적 F (OIS 기준, 임계값 19개 — 빠른 확인용)
-
-확률 맵은 eval_edge.py와 같은 캐시(probs/)를 쓰고, 없으면 그 이미지만 추론해서 캐시에 저장.
-체크포인트가 없는 모델(예: dexined)은 빈 칸으로 표시.
-
-사용:
-  (Colab: edge/train_colab.ipynb 마지막 셀 — 로컬 CPU에서도 돌아감)
-  python edge/compare_ft.py                                # BSDS val 4장 + PASCAL val 4장 (고정 seed)
-  python edge/compare_ft.py --n 8 --datasets pascal
-  python edge/compare_ft.py --ids bsds:val:101085 pascal:val:2008_000002
+"""compare_ft.py: 공개 가중치 vs 파인튜닝(best.pt / last.pt) edge 맵 비교 그림
+python edge/compare_ft.py                                # BSDS val 4장 + PASCAL val 4장 (고정 seed)
+python edge/compare_ft.py --n 8 --datasets pascal
+python edge/compare_ft.py --ids bsds:val:101085 pascal:val:2008_000002
 """
 import argparse, os, random, sys
 
@@ -66,7 +54,7 @@ def main():
     missing = sorted({m for m in [b + s for b in E.BASE for s, _ in COLS]} - set(models))
     if missing:
         print('체크포인트 없음 (빈 칸):', ', '.join(missing))
-    E.run_inference(models, [(ds, sp, [i]) for ds, sp, i in items])   # 캐시에 없는 것만 추론
+    E.run_inference(models, [(ds, sp, [i]) for ds, sp, i in items])
 
     out_dir = os.path.join(E.OUT, 'compare_ft')
     os.makedirs(out_dir, exist_ok=True)

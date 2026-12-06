@@ -1,21 +1,7 @@
-"""
-train_edge.py — 색칠판용 엣지 검출 모델(TEED) 학습
-====================================================
-데이터: BSDS500 (사람이 직접 그린 물체 경계, 이미지 500장)
-  git clone --depth 1 https://github.com/BIDS/BSDS500.git ml/data/edge/bsds_repo
-  - train 200장: 학습 / val 100장: 에폭 선택 / test 200장: 최종 평가
-
-출력: ml/models/<name>.pt, ml/models/<name>.onnx → web/models/<name>.onnx (자동 복사, 기본 name=edge)
-
-실행:
-  pip install torch scipy opencv-python-headless onnx onnxruntime numpy
-  python3 ml/train_edge.py              # 학습 + 평가 + 내보내기
-  python3 ml/train_edge.py --eval-only  # 저장된 edge.pt로 평가 + 내보내기만
-  python3 ml/train_edge.py --name edge_v2 --pos 0.5   # 다른 이름·라벨 기준으로 학습
-
-정답 라벨: 여러 명의 주석을 평균 → POS_THRESH 이상 동의 = 경계(1), 일부만 동의 = 무시(2), 아무도 안 그음 = 0
-  v1(edge): 30% 이상 + 정답 선 3x3 팽창  → 선이 굵고 질감선까지 학습
-  v2(edge_v2): 50% 이상, 팽창 없음       → 사람 다수가 동의한 깔끔한 선만
+"""train_edge.py — 색칠판용 엣지 검출 모델(TEED) 학습
+python deploy/train_edge.py              # 학습 + 평가 + 내보내기
+python deploy/train_edge.py --eval-only  # 저장된 .pt로 평가 + 내보내기만
+python deploy/train_edge.py --name edge_v2 --pos 0.5
 """
 
 import os, sys, glob, time, shutil, argparse, random
@@ -32,26 +18,25 @@ from edge_model import TED, EdgeNetForExport, RGB_MEAN, edge_prob
 SEED = 42
 random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
 
-BSDS_DIR  = 'ml/data/edge/bsds_repo/BSDS500/data'
-MODEL_DIR = 'ml/models'
+BSDS_DIR  = 'deploy/data/bsds_repo/BSDS500/data'
+MODEL_DIR = 'deploy/models'
 WEB_DIR   = 'web/models'
-PT_PATH   = f'{MODEL_DIR}/edge.pt'      # --name으로 바뀜
+PT_PATH   = f'{MODEL_DIR}/edge.pt'
 ONNX_PATH = f'{MODEL_DIR}/edge.onnx'
 
 CROP        = 320
 BATCH       = 8
-CROPS_PER_IMG = 4        # 한 에폭에 이미지당 랜덤 크롭 수
+CROPS_PER_IMG = 4
 EPOCHS      = 40
 LR          = 8e-4
 WD          = 2e-4
-POS_THRESH  = 0.5        # 주석자 동의 비율이 이 이상이면 경계 (--pos)
-EVAL_GT     = (0.3, 0.5) # 평가 정답 기준 두 가지 (모델끼리 같은 기준으로 비교)
-EVAL_TOL    = 2          # 평가 시 위치 허용 오차 (픽셀)
+POS_THRESH  = 0.5
+EVAL_GT     = (0.3, 0.5)
+EVAL_TOL    = 2
 
 DEVICE = 'mps' if torch.backends.mps.is_available() else 'cuda' if torch.cuda.is_available() else 'cpu'
 
 
-# ── 데이터 ────────────────────────────────────────────────
 def load_split(split):
     """[(rgb uint8 HxWx3, agree float32 HxW)] — agree: 주석자 중 경계로 그은 비율"""
     out = []
@@ -67,7 +52,7 @@ def load_split(split):
 def to_label(pos, anyline):
     """pos/anyline: 변형(리사이즈·회전) 후의 0~1 마스크. 선형 보간으로 흐려진 1px 선도 놓치지 않게 낮은 기준"""
     lab = np.zeros_like(pos, dtype=np.float32)
-    lab[anyline > 0.05] = 2               # 일부만 그은 곳 → 손실에서 무시
+    lab[anyline > 0.05] = 2
     lab[pos > 0.3] = 1
     return lab
 
@@ -75,7 +60,6 @@ def to_label(pos, anyline):
 class EdgeTrainSet(Dataset):
     """웹캠 촬영 조건을 흉내 내는 증강: 크기·회전·뒤집기 + 밝기/대비/채도 + 블러 + 노이즈"""
     def __init__(self, items):
-        # 경계 마스크(pos)와 누군가 그은 선(any)을 따로 변형 → 굵게 만들지 않고도 선이 안 끊김
         self.items = [(rgb, np.dstack([(agree >= POS_THRESH), (agree > 0)]).astype(np.float32))
                       for rgb, agree in items]
 
@@ -83,7 +67,7 @@ class EdgeTrainSet(Dataset):
         return len(self.items) * CROPS_PER_IMG
 
     def __getitem__(self, idx):
-        rgb, agree = self.items[idx % len(self.items)]   # agree: HxWx2 (pos, any)
+        rgb, agree = self.items[idx % len(self.items)]
         h, w = agree.shape[:2]
 
         s = random.uniform(0.8, 1.5)
@@ -94,7 +78,7 @@ class EdgeTrainSet(Dataset):
         img = cv2.warpAffine(rgb, M, (nw, nh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
         ag  = cv2.warpAffine(agree, M, (nw, nh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
-        if nh < CROP or nw < CROP:   # 크롭보다 작으면 키움
+        if nh < CROP or nw < CROP:
             f = CROP / min(nh, nw) + 1e-3
             img = cv2.resize(img, None, fx=f, fy=f); ag = cv2.resize(ag, None, fx=f, fy=f)
             nh, nw = ag.shape[:2]
@@ -104,11 +88,10 @@ class EdgeTrainSet(Dataset):
         if random.random() < 0.5:
             img = img[:, ::-1]; ag = ag[:, ::-1]
 
-        # 색·조명
         gray = img.mean(axis=2, keepdims=True)
-        img = gray + (img - gray) * random.uniform(0.6, 1.4)                    # 채도
-        img = (img - img.mean()) * random.uniform(0.7, 1.3) + img.mean()        # 대비
-        img = img * random.uniform(0.7, 1.3) + random.uniform(-20, 20)          # 밝기
+        img = gray + (img - gray) * random.uniform(0.6, 1.4)
+        img = (img - img.mean()) * random.uniform(0.7, 1.3) + img.mean()
+        img = img * random.uniform(0.7, 1.3) + random.uniform(-20, 20)
         if random.random() < 0.3:
             img = cv2.GaussianBlur(img, (0, 0), random.uniform(0.5, 1.2))
         if random.random() < 0.5:
@@ -120,7 +103,6 @@ class EdgeTrainSet(Dataset):
         return x_t, y_t
 
 
-# ── 손실 (TEED 원본: 스케일 출력엔 가중 BCE, 융합 출력엔 CATS) ──────────
 def weighted_bce(logits, label, l_w=1.0):
     pos = (label == 1).float(); neg = (label == 0).float()
     n_pos, n_neg = pos.sum(), neg.sum()
@@ -137,14 +119,12 @@ def cats_loss(logits, label, tex_f=0.01, bdr_f=3.0, r=4):
     k_r = torch.ones(1, 1, 2 * r + 1, 2 * r + 1, device=logits.device)
     k_3 = torch.ones(1, 1, 3, 3, device=logits.device)
 
-    # 경계 추적: 정답 선 주변에서 예측이 선 위에 모이도록
     pred_bdr = edge * F.conv2d(prob * edge, k_r, padding=r)
     near = (F.conv2d(edge, k_r, padding=r) > 0).float() * (1 - edge)
     pred_tex = F.conv2d(prob * (1 - edge) * near, k_r, padding=r)
     sm = torch.clamp(pred_bdr / (pred_bdr + pred_tex + 1e-10), 1e-10, 1 - 1e-10)
     bdr = (-edge * torch.log(sm)).mean((1, 2, 3)).sum()
 
-    # 질감 억제: 정답 선에서 먼 곳은 조용히
     far = 1 - (F.conv2d(edge, k_r, padding=r) > 0).float()
     tex = -torch.log(torch.clamp(1 - F.conv2d(prob, k_3, padding=1) / 9, 1e-10, 1 - 1e-10))
     tex = (tex * far).mean((1, 2, 3)).sum()
@@ -159,7 +139,6 @@ def total_loss(outs, label):
     return sum(weighted_bce(o, label, w) for o, w in zip(outs[:-1], SIDE_W)) + cats_loss(outs[-1], label)
 
 
-# ── 추론 / 평가 ───────────────────────────────────────────
 @torch.no_grad()
 def predict(model, rgb):
     """rgb uint8 HxWx3 → 엣지 확률 HxW (8의 배수로 패딩 후 잘라냄)"""
@@ -215,7 +194,6 @@ def evaluate(model, items, gt_thresh=None):
     return f_score_curve(probs, [a for _, a in items], THRESHOLDS, gt_thresh)
 
 
-# ── 내보내기 ──────────────────────────────────────────────
 def export_onnx(model):
     import onnxruntime as ort
     net = EdgeNetForExport(model.cpu().eval())
@@ -234,13 +212,12 @@ def export_onnx(model):
     print(f'  → {dst} 복사 완료')
 
 
-# ── 메인 ──────────────────────────────────────────────────
 def main():
     global PT_PATH, ONNX_PATH, POS_THRESH
     ap = argparse.ArgumentParser()
     ap.add_argument('--eval-only', action='store_true')
     ap.add_argument('--epochs', type=int, default=EPOCHS)
-    ap.add_argument('--name', default='edge', help='저장 파일 이름 (ml/models/<name>.pt/.onnx)')
+    ap.add_argument('--name', default='edge', help='저장 파일 이름 (deploy/models/<name>.pt/.onnx)')
     ap.add_argument('--pos', type=float, default=POS_THRESH, help='정답 경계 기준 (주석자 동의 비율)')
     args = ap.parse_args()
     PT_PATH, ONNX_PATH = f'{MODEL_DIR}/{args.name}.pt', f'{MODEL_DIR}/{args.name}.onnx'
@@ -248,7 +225,7 @@ def main():
     print(f'모델 이름: {args.name}, 정답 기준: {POS_THRESH}')
 
     if not os.path.isdir(BSDS_DIR):
-        sys.exit(f'BSDS500이 없습니다: {BSDS_DIR}\n  git clone --depth 1 https://github.com/BIDS/BSDS500.git ml/data/edge/bsds_repo')
+        sys.exit(f'BSDS500이 없습니다: {BSDS_DIR}\n  git clone --depth 1 https://github.com/BIDS/BSDS500.git deploy/data/bsds_repo')
 
     print(f'장치: {DEVICE}')
     t0 = time.time()

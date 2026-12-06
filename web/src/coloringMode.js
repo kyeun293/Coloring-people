@@ -1,14 +1,4 @@
-/**
- * coloringMode.js — 색칠 모드 상태 관리 + 화면 그리기
- *
- *  idle ──(✌️ 1초 유지)──▶ countdown(3초) ──▶ 캡쳐 + 색칠판 생성 ──▶ coloring
- *   ▲                                                                  │
- *   └──────────────────────────(✊ 1초 유지)───────────────────────────┘
- *
- * coloring 중: 팔레트 위에서 집기 → 색을 든 상태 → 색칠판 위에서 놓기 → 그 구역 채움
- * 마우스로도 테스트 가능: 팔레트 클릭 → 색칠판 클릭
- */
-
+// 색칠 모드: 대기 →(브이 1초) 카운트다운 → 촬영·색칠판 생성 → 색칠(집기·놓기) →(주먹 1초) 대기
 import { buildColoringBook } from './coloringBook.js';
 import { detectEdges, preloadEdgeModel } from './edgeModel.js';
 import { detectPerson, preloadPersonMask } from './personMask.js';
@@ -17,8 +7,8 @@ import { isVSign, isFist, PinchDetector, HoldTrigger, videoRect, toScreen } from
 
 const COUNTDOWN_MS   = 3000;
 const CAPTURE_ASPECT = 4 / 3;
-const PROC_W         = 480;          // 이미지 처리 해상도 (가로)
-const PALETTE_Y      = 64;           // 팔레트 중심 높이
+const PROC_W         = 480;
+const PALETTE_Y      = 64;
 const SWATCH_R       = 30;
 const SWATCH_GAP     = 84;
 const ERASER         = [255, 255, 255];
@@ -33,7 +23,6 @@ export class ColoringMode {
     this.canvas = canvas;
     this.ctx    = ctx;
     this.video  = video;
-    this.enabled = false;
     this.startHold = new HoldTrigger(1000);
     this.endHold   = new HoldTrigger(1000);
     this.pinch     = new PinchDetector();
@@ -47,17 +36,16 @@ export class ColoringMode {
   reset() {
     this.phase      = 'idle';
     this.board      = null;
-    this.held       = null;     // 들고 있는 색 [r,g,b]
-    this.mouseColor = null;     // 마우스 테스트용 선택 색
-    this.buildId    = (this.buildId ?? 0) + 1;  // 생성 도중 reset되면 결과 버림
-    this.cursor     = null;     // 손가락 커서 (화면 좌표, 부드럽게)
-    this.pinchPos   = null;     // 집고 있는 동안의 마지막 위치 (놓을 때 이 위치에 칠함)
+    this.held       = null;
+    this.mouseColor = null;
+    this.buildId    = (this.buildId ?? 0) + 1;
+    this.cursor     = null;
+    this.pinchPos   = null;
     this.countStart = 0;
-    this.ignoreUntil = performance.now() + 800;  // 모드 전환 직후 오발동 방지
+    this.ignoreUntil = performance.now() + 800;
     this.startHold.reset(); this.endHold.reset(); this.pinch.reset();
   }
 
-  /** 매 프레임 호출 */
   update(landmarks, now) {
     const { canvas, video } = this;
     const W = canvas.width, H = canvas.height;
@@ -66,7 +54,7 @@ export class ColoringMode {
     const hand   = landmarks?.[0] ?? null;
     const gesturesOn = now > this.ignoreUntil;
 
-    let progress = 0;   // 모션 유지 진행도 (0~1)
+    let progress = 0;
 
     if (this.phase === 'idle') {
       const t = this.startHold.update(gesturesOn && hand && isVSign(hand, aspect), now);
@@ -87,11 +75,10 @@ export class ColoringMode {
     this._render(W, H, vr, landmarks, now, progress);
   }
 
-  // ── 색칠: 집기 / 놓기 ──────────────────────────────
   _updateColoring(hand, aspect, vr, W, H) {
     if (!hand) {
       this.cursor = null; this.pinchPos = null;
-      if (this.pinch.on) this.held = null;   // 집은 채로 손이 사라지면 색 내려놓음
+      if (this.pinch.on) this.held = null;
       this.pinch.reset();
       return;
     }
@@ -120,13 +107,11 @@ export class ColoringMode {
     this.board.fillAt((pt.x - r.x) / r.w, (pt.y - r.y) / r.h, this.held);
   }
 
-  // ── 캡쳐 → 색칠판 ─────────────────────────────────
   _captureAndBuild(W, H, vr) {
     const { video } = this;
     const cr = this._captureRect(W, H);
     const vw = video.videoWidth, vh = video.videoHeight;
 
-    // 화면상의 캡쳐 영역 → 원본 영상 좌표 (영상은 좌우 반전 표시)
     const sw = cr.w / vr.w * vw, sh = cr.h / vr.h * vh;
     const sx = vw * (1 - (cr.x + cr.w - vr.x) / vr.w);
     const sy = (cr.y - vr.y) / vr.h * vh;
@@ -135,17 +120,15 @@ export class ColoringMode {
     const off = document.createElement('canvas');
     off.width = pw; off.height = ph;
     const c = off.getContext('2d', { willReadFrequently: true });
-    c.translate(pw, 0); c.scale(-1, 1);   // 화면에 보이는 그대로
+    c.translate(pw, 0); c.scale(-1, 1);
     c.drawImage(video, sx, sy, sw, sh, 0, 0, pw, ph);
     const img = c.getImageData(0, 0, pw, ph);
 
     this.phase = 'building';
     const id = this.buildId;
-    // "만드는 중" 화면이 한 번 그려진 뒤 처리 (처리 중에는 화면이 멈춤)
     setTimeout(async () => {
       if (id !== this.buildId) return;
       const t0 = performance.now();
-      // 학습된 엣지 모델 + 사람 분할 (각각 없으면 null → 그 단계만 건너뜀)
       const [edges, person, parts] = await Promise.all([detectEdges(img), detectPerson(off), detectPersonParts(off)]);
       if (id !== this.buildId) return;
       const t1 = performance.now();
@@ -158,7 +141,6 @@ export class ColoringMode {
     }, 30);
   }
 
-  // ── 레이아웃 ───────────────────────────────────────
   _captureRect(W, H) {
     let h = H * 0.72, w = h * CAPTURE_ASPECT;
     if (w > W * 0.85) { w = W * 0.85; h = w / CAPTURE_ASPECT; }
@@ -184,10 +166,9 @@ export class ColoringMode {
     return s ? s.color : null;
   }
 
-  // ── 마우스 테스트 ──────────────────────────────────
   _bindMouse() {
     window.addEventListener('pointerdown', e => {
-      if (!this.enabled || this.phase !== 'coloring' || e.target.closest('button')) return;
+      if (this.phase !== 'coloring') return;
       const W = this.canvas.width, H = this.canvas.height;
       const pt = { x: e.clientX, y: e.clientY };
       const color = this._swatchAt(pt, W);
@@ -200,7 +181,6 @@ export class ColoringMode {
     });
   }
 
-  // ── 그리기 ─────────────────────────────────────────
   _render(W, H, vr, landmarks, now, progress) {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, W, H);
@@ -208,7 +188,6 @@ export class ColoringMode {
     if (this.phase === 'idle' || this.phase === 'countdown') {
       const cr = this._captureRect(W, H);
       if (this.phase === 'countdown') {
-        // 캡쳐 영역 바깥 어둡게
         ctx.save();
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
         ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(cr.x, cr.y, cr.w, cr.h);
@@ -235,7 +214,6 @@ export class ColoringMode {
       return;
     }
 
-    // building / coloring: 캠을 가림
     ctx.fillStyle = '#efece6';
     ctx.fillRect(0, 0, W, H);
 
@@ -244,7 +222,6 @@ export class ColoringMode {
       return;
     }
 
-    // 색칠판
     const br = this._boardRect(W, H);
     ctx.save();
     ctx.shadowColor = 'rgba(0,0,0,0.18)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 6;
@@ -253,7 +230,6 @@ export class ColoringMode {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.board.canvas, br.x, br.y, br.w, br.h);
 
-    // 팔레트
     const hover = this.cursor && !this.held ? this._swatchAt(this.cursor, W) : null;
     for (const s of this._swatches(W)) {
       const active = s.color === this.held || s.color === hover || s.color === this.mouseColor;
@@ -273,7 +249,6 @@ export class ColoringMode {
       }
     }
 
-    // 손 + 커서
     this._hands(landmarks, vr, 'rgba(60,60,80,0.25)');
     if (this.cursor) {
       ctx.save();

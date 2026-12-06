@@ -483,7 +483,7 @@ if RUN_DEMO:
 # %% [markdown]
 # ### 비교 기준: 팀 원본 방식 (k-means 색 구역) Python 포팅
 #
-# `web/src/coloring/coloringBook.js`의 로직을 옮겼어요 (원본 파일은 수정하지 않음).
+# `web/src/coloringBook.js`의 로직을 옮겼어요 (원본 파일은 수정하지 않음).
 # 블러 → k-means(K=7) → 3×3 다수결 ×2 → 작은 구역 병합 → 연결 요소.
 # 작은 구역 병합은 원본의 "이웃 색 투표" 대신 "가장 가까운 구역"으로 근사했어요.
 

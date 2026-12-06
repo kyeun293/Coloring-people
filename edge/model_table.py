@@ -1,16 +1,7 @@
-"""
-model_table.py: 모델별 "기본 모델 → +후처리 v1 → +후처리 v2 → Ground Truth" 결과 사진 표 (HTML)
-
-사용:
-  python edge/model_table.py                       # dev set에서 복잡도 구간별 1장씩 5장
-  python edge/model_table.py --ids 304034 101087   # 원하는 val 이미지
-  python edge/model_table.py --dev-tag models      # 위쪽 요약표에 쓸 dev_eval 결과 (results/dev/<tag>_per_image.csv)
-
-출력: edge/results/model_table.html (이미지 포함 단일 파일, 브라우저로 열기)
-
-- 기본 모델 칸: edge 확률 맵 (검은 선 = 강한 edge). 점수는 "임계값 + 얇게"만 한 선의 Boundary F
-- 후처리 칸: 팔레트 색으로 칠한 색칠판 (색이 섞여 칠해진 곳 = 새는 곳). 점수는 Region F / Boundary F / Leakage / Fragmentation / 구역 수
-- Ground Truth 칸: 사람 주석 1명분(구역 수가 중간인 주석자)을 같은 방식으로 칠한 것
+"""model_table.py: 모델별 "기본 모델 → +후처리 v1 → +후처리 v2 → Ground Truth" 결과 사진 표 (HTML)
+python edge/model_table.py                       # dev set에서 복잡도 구간별 1장씩 5장
+python edge/model_table.py --ids 304034 101087   # 원하는 val 이미지
+python edge/model_table.py --dev-tag models      # 위쪽 요약표에 쓸 dev_eval 결과 (results/dev/<tag>_per_image.csv)
 """
 import argparse, base64, html, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,7 +18,7 @@ ns = load_nb()
 np, cv2, pd = ns['np'], ns['cv2'], ns['pd']
 dev = json.load(open(os.path.join(HERE, 'dev_set.json'), encoding='utf-8'))
 split = dev['split']
-ids = args.ids or [dev['ids'][k] for k in (1, 5, 9, 12, 18)]   # 복잡도 5구간에서 1장씩
+ids = args.ids or [dev['ids'][k] for k in (1, 5, 9, 12, 18)]
 CACHE = os.path.join(ns['WORK'], 'cache')
 
 INFO = {
@@ -72,7 +63,6 @@ def fmt_metrics(r):
             f'Leak {r["leakage"]:.3f} · Frag {r["fragmentation"]:.3f}<br>구역 {r["regions"]}')
 
 
-# ── 위쪽 요약표: dev set 20장 평균 ──────────────────────
 summary_html = ''
 per_image = os.path.join(ns['OUT'], 'dev', f'{args.dev_tag}_per_image.csv')
 if os.path.exists(per_image):
@@ -112,12 +102,11 @@ if os.path.exists(per_image):
 <p class=muted>Region F(주 지표)가 각 열에서 가장 높은 칸은 초록색. ⚠️ HED·PiDiNet은 BSDS500 train/val로 학습된 모델이라 val 점수가 실제보다 좋게 나올 수 있음.
 후처리 파라미터는 튜닝 없이 모두 HED 기본값(thresh=0.3, closing 3, 최소 구역 0.2%).</p>'''
 
-# ── 이미지별 결과 사진 표 ─────────────────────────────
 sections = []
 for img_id in ids:
     img = ns['load_image'](img_id, split)
     segs, bnds = ns['load_gt'](img_id, split)
-    k = int(np.argsort([s.max() for s in segs])[len(segs) // 2])          # 구역 수가 중간인 주석자
+    k = int(np.argsort([s.max() for s in segs])[len(segs) // 2])
     gt_book = ns['build_coloring_book'](img, segs[k] - 1)
     gt_cell = (f'<td rowspan={len(args.models)} class=gt>{img_tag(gt_book["colored"])}'
                f'<div class=m>주석자 {k + 1}/{len(segs)}<br>구역 {gt_book["n_regions"]}</div>'

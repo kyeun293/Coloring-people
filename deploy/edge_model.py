@@ -1,11 +1,4 @@
-"""
-edge_model.py — TEED (Tiny and Efficient Edge Detector) 구조
-=============================================================
-원본: https://github.com/xavysp/TEED  (MIT License, Copyright (c) 2022 Xavier Soria Poma)
-논문: Soria et al., "Tiny and Efficient Model for the Edge Detection Generalization", ICCV 2023 Workshop
-
-파라미터 약 5.8만 개. 원본 구조를 그대로 두고, 웹 배포용 래퍼(EdgeNetForExport)만 추가했다.
-"""
+"""edge_model.py — TEED (Tiny and Efficient Edge Detector) 구조"""
 
 import torch
 import torch.nn as nn
@@ -126,12 +119,9 @@ class TED(nn.Module):
         return outs
 
 
-# 입력 정규화 (RGB, 0~255 기준). 학습과 웹 추론이 같은 값을 쓰도록 여기서만 정의
 RGB_MEAN = (123.68, 116.779, 103.939)
 
 
-# 융합 출력은 마지막에 Smish를 거치는데 Smish의 최솟값이 약 -0.25라서
-# sigmoid를 씌워도 0.4378 밑으로는 못 내려간다. 0~1 전체를 쓰도록 다시 늘려준다.
 FUSED_FLOOR = 0.4378
 
 

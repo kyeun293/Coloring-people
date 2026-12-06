@@ -1,33 +1,18 @@
-"""
-tune_ws_dexined.py — 분할 노트북(bsds_segmentation_eval_v6)의 Watershed 튜닝을 DexiNed 확률맵으로 다시 돌리기
-                     + 장식선 임계값(DECOR_HI/LO)을 HED와 같은 분포 위치로 맞추기
-
-  pip install torch kornia numpy scipy scikit-image scikit-learn pandas opencv-python-headless
-  python3 ml/tune_ws_dexined.py --notebook <bsds_segmentation_eval_v6.ipynb> --edge-repo <edge/edge 폴더>
-
-노트북 코드를 복사하지 않고, 노트북 파일에서 해당 셀(설정·데이터·지표·Watershed/RAG·평가 하네스·SPACE)을
-머리말로 찾아 그대로 실행한다. 바꾼 것은 두 가지뿐이다.
-  - 병렬 처리: 노트북은 fork 전제(_G 전역 공유)라 Windows에서 안 됨 → 이미지 1장씩 작업자에게 넘김 (계산은 노트북 _work 그대로)
-  - 엣지 맵: DexiNed 확률맵을 노트북 detect_dexined(edge_coloring.py)와 같은 방식으로 직접 만들어 8bit PNG로 저장
-    (run_dexined_maps.py는 edge_coloring 노트북 전체를 불러와야 해서 대신 같은 전처리를 여기서 구현)
-
-순서 (노트북과 같음, Watershed만):
-  0. 확인: 기본 파라미터 · 탐색+선택 val(100장)에서 dexined cov_ODS — 노트북 '엣지 모델 선택' 표의 0.548과 같아야 함
-  1. 랜덤 서치: 탐색용 val 33장, SPACE['ws'] 20개(seed 7)
-  2. 선택: 상위 3개 + 기본 설정을 선택용 val 67장에서 재평가
-  3. test 200장에서 한 번만 평가 (스케일은 val에서 정한 값)
-  4. 장식선 임계값: 탐색+선택 val 100장에서 HED(σ=2 블러) 픽셀 중 0.40/0.20 이상인 비율을 구하고,
-     DexiNed(σ=2 블러)에서 같은 비율이 되는 값을 DexiNed용 DECOR_HI/LO로 씀
-결과: <work>/dexined_ws_result.json
+"""tune_ws_dexined.py — 분할 노트북의 Watershed 튜닝을 DexiNed 확률맵으로 다시 실행
+python segmentation/tune_ws_dexined.py
 """
 import argparse, json, os, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DEPLOY = os.path.join(HERE, '..', 'deploy')
+EDGE_REPO = os.path.join(HERE, '..', 'edge')
+NOTEBOOK = os.path.join(HERE, 'bsds_segmentation_eval.ipynb')
+sys.path.insert(0, DEPLOY)
 CELL_HEADS = ['# ── 설정', '# ── 팀 레포의 unified_data', 'def load_edge_file', 'def contingency', 'def fb_prepare',
               '# ── 전처리: Lab', '# ── RAG 병합', '# ── 방법 4종', '_G = {}']
 DATA_HEAD, SPACE_HEAD = '# ── 데이터 로드', 'SPACE = {'
 GRAD = 'dexined'
-HED_DECOR = dict(sigma=2.0, hi=0.40, lo=0.20)       # coloringBook.js의 현재 값 (HED 기준)
+HED_DECOR = dict(sigma=2.0, hi=0.40, lo=0.20)
 
 
 def cells(nb_path):
@@ -45,7 +30,7 @@ def build_module(nb_path, work):
     """노트북 셀로 nb_seg.py를 만든다 (작업자 프로세스도 import해서 씀)"""
     srcs = cells(nb_path)
     data = find(srcs, DATA_HEAD)
-    compact_def = data[:data.index('def load_unified')]          # 데이터 셀의 compact()는 지표 셀이 씀
+    compact_def = data[:data.index('def load_unified')]
     body = '\n\n'.join(find(srcs, h) for h in CELL_HEADS[:3]) + '\n\n' + compact_def + '\n\n' + \
            '\n\n'.join(find(srcs, h) for h in CELL_HEADS[3:])
     with open(os.path.join(work, 'nb_seg.py'), 'w', encoding='utf-8') as f:
@@ -54,7 +39,6 @@ def build_module(nb_path, work):
     return data, space[:space.index('TUNING = {}')]
 
 
-# ── 작업자 ─────────────────────────────────────────────
 NB = None
 def _init(work):
     global NB
@@ -87,7 +71,6 @@ def make_eval(pool, nb):
     return eval_dataset
 
 
-# ── 확률맵 ─────────────────────────────────────────────
 def dexined_maps(data, split, root):
     """edge_coloring.py detect_dexined와 같음: BGR - 평균 → 16의 배수로 리사이즈 → fuse → 원크기 → sigmoid → min-max"""
     import cv2, numpy as np, torch, torch.nn.functional as F
@@ -121,7 +104,6 @@ def decor_match(data, ckpt):
     """HED에서 hi/lo 이상인 픽셀 비율과 같은 비율이 되는 DexiNed 값 (둘 다 σ=2 가우시안 블러 뒤, 앱과 같음)"""
     import numpy as np, torch
     from scipy import ndimage as ndi
-    sys.path.insert(0, HERE)
     from hed_model import HED_MEAN, load_hed_ft
     hed = load_hed_ft(ckpt)
     hs, ds = [], []
@@ -142,20 +124,20 @@ def decor_match(data, ckpt):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--notebook', required=True)
-    ap.add_argument('--edge-repo', required=True, help='팀원 edge/edge 폴더 (data/unified_data.py, data/evaluation.py)')
+    ap.add_argument('--notebook', default=NOTEBOOK)
+    ap.add_argument('--edge-repo', default=EDGE_REPO)
     ap.add_argument('--work', default=os.path.join(HERE, 'data', 'seg_work'))
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
-    ap.add_argument('--hed-ckpt', default=os.path.join(HERE, 'models', 'hed_ft_best.pt'))
+    ap.add_argument('--hed-ckpt', default=os.path.join(DEPLOY, 'models', 'hed_ft_best.pt'))
     args = ap.parse_args()
     work = os.path.abspath(args.work); os.makedirs(work, exist_ok=True)
     os.environ.update(EDGE_WORK=work, EDGE_REPO=os.path.abspath(args.edge_repo), EDGE_OUT=work,
                       NB_DATASET='bsds', NB_MODE='full', NB_EDGE_MODELS='', NB_EDGE_MODEL=GRAD, NB_N_VAL='100', NB_JOBS='1')
     data_src, space_src = build_module(os.path.abspath(args.notebook), work)
     sys.path.insert(0, work); os.chdir(work)
-    import nb_seg as nb                                     # 셀 실행 (없으면 BSDS500 다운로드·변환까지)
-    exec(data_src, vars(nb))                                # TUNE(33) / VAL(67) / TEST(200) — 노트북과 같은 시드
-    exec(space_src, vars(nb))                               # SPACE, random_configs
+    import nb_seg as nb
+    exec(data_src, vars(nb))
+    exec(space_src, vars(nb))
     TUNE, VAL, TEST = nb.TUNE, nb.VAL, nb.TEST
 
     print('[1] DexiNed 확률맵', flush=True)

@@ -1,13 +1,4 @@
-"""
-make_dev_set.py: 개선 실험용 소규모 개발 셋(dev set)을 BSDS500 val에서 골라 edge/dev_set.json 으로 고정
-
-- test(200장)는 최종 평가에 한 번만 쓰고, 개선 과정은 이 dev set으로만 확인 (test에 맞춰 튜닝하는 것 방지)
-- 복잡도(사람 GT의 평균 구역 수)로 val 100장을 정렬해 5구간으로 나누고, 구간마다 4장씩 무작위(seed 고정) → 20장
-  → 단순한 사진부터 복잡한 사진까지 고르게 포함
-- 한 번 만든 뒤에는 바꾸지 않음 (다시 만들려면 --force). 실험끼리 비교가 가능하려면 셋이 고정돼야 함
-
-사용: python edge/make_dev_set.py
-"""
+"""make_dev_set.py: 개선 실험용 소규모 개발 셋(dev set)을 BSDS500 val에서 골라 edge/dev_set.json 으로 고정"""
 import argparse, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from nbload import load_nb, HERE
@@ -44,7 +35,6 @@ json.dump({
 }, open(DEV_JSON, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 print(f'\n{len(dev)}장 → {DEV_JSON}')
 
-# 한눈에 보기 (단순 → 복잡 순)
 out_dir = os.path.join(ns['OUT'], 'dev')
 os.makedirs(out_dir, exist_ok=True)
 cols = args.n_per_bin

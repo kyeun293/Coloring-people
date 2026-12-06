@@ -1,38 +1,12 @@
-"""
-unified_data.py: BSDS500과 PASCAL-Context를 같은 형식으로 맞춘 데이터셋 (담당: Taein)
-
-만들기 (로컬, Colab 모두):
-  python edge/data/unified_data.py              # 없는 원본은 자동 다운로드 후 변환 (PASCAL은 edge/data/splits 목록 그대로)
-  python edge/data/unified_data.py --resample --pascal-frac 0.5 --seed 0   # 목록을 새로 뽑을 때만
-
-결과 폴더 (기본 edge/edge_work/data/unified, 환경변수 EDGE_WORK로 바꿀 수 있음):
-  <dataset>/images/<split>/<id>.jpg
-  <dataset>/gt/<split>/<id>.npz
-      seg  (주석자, H, W) int32   구역 번호 (1부터). B(segmentation) 평가용
-      bnd  (주석자, H, W) bool    경계. A(edge) 학습과 평가용
-      cls  (H, W) uint16          PASCAL만: 원래 클래스 번호 (1~459, labels.txt)
-  splits/<dataset>_<split>.txt  이미지 id 목록
-  meta.json                     만든 설정, 장 수, 출처
-
-  dataset = bsds | pascal,  split = train | val | test
-
-GT 규칙:
-  BSDS500   seg = groundTruth[k]['Segmentation'], bnd = groundTruth[k]['Boundaries'] (주석자 4~9명, 원본 그대로)
-  PASCAL    주석자 1명. LabelMap(클래스 지도)에서
-            seg = 같은 클래스라도 떨어져 있으면 다른 구역 (8-연결 연결 요소). 'unknown'(431)도 일반 구역
-            bnd = seg에서 BSDS와 똑같은 규칙(seg2bdry + thin)으로 만든 1픽셀 경계
-  PASCAL split = COB 논문(ECCV 2016)의 VOC train / val / test에서 각각 frac 비율만큼 고정 seed로 뽑음
-
-불러오기:
-  import sys; sys.path.insert(0, 'edge/data')
-  from unified_data import list_ids, load_sample
-  img, seg, bnd = load_sample('pascal', 'train', '2008_000008')   # img: BGR uint8
+"""unified_data.py: BSDS500과 PASCAL-Context를 같은 형식으로 맞춘 데이터셋 (담당: Taein)
+python edge/data/unified_data.py              # 없는 원본은 자동 다운로드 후 변환 (PASCAL은 edge/data/splits 목록 그대로)
+python edge/data/unified_data.py --resample --pascal-frac 0.5 --seed 0   # 목록을 새로 뽑을 때만
 """
 import argparse, json, os, random, shutil, subprocess, sys, tarfile, urllib.request
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))                      # edge/data
-FIXED_SPLITS = os.path.join(HERE, 'splits')                             # git에 올린 고정 split 목록 (있으면 그대로 사용)
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIXED_SPLITS = os.path.join(HERE, 'splits')
 WORK = os.environ.get('EDGE_WORK', os.path.join(os.path.dirname(HERE), 'edge_work'))
 RAW = os.path.join(WORK, 'data')
 UNI = os.path.join(RAW, 'unified')
@@ -45,7 +19,6 @@ PC_SPLIT_URL = 'https://data.vision.ee.ethz.ch/kmaninis/share/COB/Downloads/PASC
 VOC_URL = 'https://www.robots.ox.ac.uk/~vgg/projects/pascal/VOC/voc2010/VOCtrainval_03-May-2010.tar'
 
 
-# ── 불러오기 (A, B가 쓰는 함수) ──────────────────────────
 def list_ids(dataset, split, root=UNI):
     with open(os.path.join(root, 'splits', f'{dataset}_{split}.txt')) as f:
         return f.read().split()
@@ -59,14 +32,12 @@ def load_sample(dataset, split, img_id, root=UNI):
     return img, gt['seg'], gt['bnd']
 
 
-# ── GT 변환 규칙 ────────────────────────────────────────
 def seg2bdry(seg):
-    """구역 지도 → 1픽셀 경계. BSDS 공식 seg2bdry(seg, 'imageSize') 뒤에 thin을 한 것으로,
-    BSDS500의 groundTruth 'Boundaries'를 'Segmentation'에서 정확히 재현함 (주석 2,696개 전부 픽셀 단위 일치 확인)"""
+    """구역 지도 → 1픽셀 경계. BSDS 공식 seg2bdry(seg, 'imageSize') 뒤에 thin을 한 것으로,"""
     from skimage.morphology import thin
     seg = np.asarray(seg)
     tx, ty = seg.shape
-    b = np.zeros((2 * tx + 1, 2 * ty + 1), bool)                  # 2배 해상도 격자 (픽셀 사이에 경계 칸)
+    b = np.zeros((2 * tx + 1, 2 * ty + 1), bool)
     v = np.zeros(seg.shape, bool); v[:-1] = seg[:-1] != seg[1:]
     h = np.zeros(seg.shape, bool); h[:, :-1] = seg[:, :-1] != seg[:, 1:]
     b[2::2, 1:-1:2] = v
@@ -88,7 +59,6 @@ def connected_regions(label_map):
     return out
 
 
-# ── 원본 다운로드 ───────────────────────────────────────
 def download(url, path):
     if os.path.exists(path):
         return path
@@ -110,7 +80,7 @@ def md5(path):
 
 
 def _extract_all(t, dst):
-    if hasattr(tarfile, 'data_filter'):          # Python 3.12+: 안전한 압축 풀기 (경로 탈출 차단)
+    if hasattr(tarfile, 'data_filter'):
         t.extractall(dst, filter='data')
     else:
         t.extractall(dst)
@@ -164,7 +134,6 @@ def get_voc_images(need_ids):
     return jpg_dir
 
 
-# ── 변환 ────────────────────────────────────────────────
 def save_npz(path, **arrays):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     np.savez_compressed(path, **arrays)
@@ -198,7 +167,7 @@ def build_pascal(root_out, frac, seed, use_fixed=True):
     chosen = {}
     for split in SPLITS:
         fixed = os.path.join(FIXED_SPLITS, f'pascal_{split}.txt')
-        if use_fixed and os.path.exists(fixed):      # 팀 공용 목록 (모두 같은 이미지를 쓰도록)
+        if use_fixed and os.path.exists(fixed):
             chosen[split] = open(fixed).read().split()
             continue
         ids = sorted(open(os.path.join(split_dir, f'{cob[split]}.txt')).read().split())

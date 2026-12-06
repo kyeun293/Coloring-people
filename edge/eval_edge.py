@@ -1,31 +1,15 @@
-"""
-eval_edge.py: A(edge detection) 표준 평가 — 모델별 ODS F / OIS F / AP (담당: Yeeun)
-
-평가 코드는 data/evaluation.py의 EdgeEvaluator 그대로 (NMS → 임계값 99개 → thin → correspondPixels 매칭,
-허용 거리 = 대각선 × 0.0075). 이 스크립트는 모델을 돌리고 결과를 모아 표로 만드는 역할만 해요.
-
-  1단계 추론: 모델별 edge 확률 맵을 PNG(0~255)로 저장 → results/edge_eval/probs/<model>/<dataset>_<split>/<id>.png
-             이미 있으면 건너뜀 (모델을 다시 돌리지 않음)
-  2단계 평가: 이미지마다 EdgeEvaluator 개수(임계값 × 4)를 병렬로 계산 → counts/<model>_<dataset>_<split>.npz
-             이미 있으면 건너뜀
-  3단계 표:   summary.csv, summary.md (데이터셋·split별 표 분리), per_image.csv, pr_<dataset>_<split>.png
-
-사용:
-  python edge/data/unified_data.py                                    # 데이터 먼저 (한 번만)
-  python edge/eval_edge.py --splits val                               # 모델 선정 (val)
-  python edge/eval_edge.py --splits test                              # 최종 (test는 마지막에 한 번)
-  python edge/eval_edge.py --splits val --limit 20 --nthresh 19       # 빠른 확인용 (보고서 숫자는 기본값)
-
-모델:
-  hed, pidinet, teed, dexined : 공개 사전학습 가중치 (MODELS.md, 노트북과 같은 전처리)
-  teed_ours                  : 우리가 BSDS500 train으로 학습한 TEED (ml/models/edge.pt, ml/train_edge.py)
+"""eval_edge.py: A(edge detection) 표준 평가 — 모델별 ODS F / OIS F / AP (담당: Yeeun)
+python edge/data/unified_data.py                                    # 데이터 먼저 (한 번만)
+python edge/eval_edge.py --splits val                               # 모델 선정 (val)
+python edge/eval_edge.py --splits test                              # 최종 (test는 마지막에 한 번)
+python edge/eval_edge.py --splits val --limit 20 --nthresh 19       # 빠른 확인용 (보고서 숫자는 기본값)
 """
 import argparse, csv, json, os, sys, time
 from multiprocessing import Pool
 
 import numpy as np
 
-try:   # Windows에서 가중치 다운로드가 SSL 인증서 오류로 실패할 때: OS 인증서 저장소 사용 (pip install truststore)
+try:
     import truststore
     truststore.inject_into_ssl()
 except ImportError:
@@ -37,9 +21,8 @@ sys.path.insert(0, os.path.join(HERE, 'data'))
 OUT = os.path.join(os.environ.get('EDGE_OUT', os.path.join(HERE, 'results')), 'edge_eval')
 
 BASE = ['hed', 'pidinet', 'teed', 'dexined']
-# *_ft: train_edge_models.py로 파인튜닝한 best.pt (BSDS val 기준 best) / *_ftlast: 학습을 끝낸 last.pt (마지막 스텝)
 MODELS = BASE + ['teed_ours'] + [m + '_ft' for m in BASE] + [m + '_ftlast' for m in BASE]
-INFO = {   # 표에 쓰는 이름, 학습 데이터 (BSDS val 점수가 부풀려질 수 있는 모델 표시용)
+INFO = {
     'hed':       ('HED', 'BSDS500 train+val'),
     'pidinet':   ('PiDiNet', 'BSDS500 train+val (+VOC)'),
     'teed':      ('TEED', 'BIPED'),
@@ -54,7 +37,6 @@ INFO.update({m + '_ftlast': (INFO[m + '_ft'][0].replace('(ft)', '(ft, last)'), I
 SEEN_BSDS_VAL = {'hed', 'pidinet', 'hed_ft', 'pidinet_ft', 'hed_ftlast', 'pidinet_ftlast'}
 
 
-# ── 1단계: 추론 ─────────────────────────────────────────
 def load_detectors(names):
     """노트북(edge_coloring.py)의 검출기를 그대로 씀 → 노트북·dev_eval과 전처리가 같음"""
     dets = {}
@@ -64,7 +46,7 @@ def load_detectors(names):
         from nbload import load_nb
         ns = load_nb()
         dets.update({m: ns['DETECTORS'][m] for m in pub})
-    for m in ft:   # 파인튜닝 모델: 노트북 모델을 복사해 best.pt/last.pt를 덮어씀 (공개 모델은 그대로 둠)
+    for m in ft:
         import copy
         from train_edge_models import build, TRAIN_OUT
         ns_m = dict(ns)
@@ -75,14 +57,14 @@ def load_detectors(names):
         dets[m] = net.predict
     if 'teed_ours' in names:
         import cv2, torch
-        sys.path.insert(0, os.path.join(REPO, 'ml'))
+        sys.path.insert(0, os.path.join(REPO, 'deploy'))
         from edge_model import TED, RGB_MEAN, edge_prob
         net = TED()
-        net.load_state_dict(torch.load(os.path.join(REPO, 'ml', 'models', 'edge.pt'), map_location='cpu'))
+        net.load_state_dict(torch.load(os.path.join(REPO, 'deploy', 'models', 'edge.pt'), map_location='cpu'))
         net.eval()
 
         @torch.no_grad()
-        def detect_teed_ours(img):   # ml/train_edge.py의 predict와 같음 (RGB − 평균, 8의 배수 반사 패딩)
+        def detect_teed_ours(img):
             rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
             h, w = rgb.shape[:2]
             ph, pw = (8 - h % 8) % 8, (8 - w % 8) % 8
@@ -122,7 +104,6 @@ def run_inference(models, jobs):
                 print(f'[추론] {m}: {k + 1}/{len(items)}  ({el / (k + 1):.2f}초/장, 남은 시간 약 {el / (k + 1) * (len(items) - k - 1) / 60:.0f}분)', flush=True)
 
 
-# ── 2단계: 평가 ─────────────────────────────────────────
 def _eval_one(args):
     model, ds, sp, img_id, nthresh = args
     import cv2
@@ -157,7 +138,6 @@ def run_eval(models, jobs, nthresh, workers):
     return results
 
 
-# ── 3단계: 표 ──────────────────────────────────────────
 def summarize(results, models, jobs, nthresh):
     from evaluation import EdgeEvaluator
     rows, per_img, curves = [], [], {}
@@ -175,7 +155,7 @@ def summarize(results, models, jobs, nthresh):
     for name, data in (('summary.csv', rows), ('per_image.csv', per_img)):
         path = os.path.join(OUT, name)
         old = []
-        if os.path.exists(path):   # 다른 split/데이터셋 결과는 유지하고 이번 것만 갱신
+        if os.path.exists(path):
             keys = {(r['model'], r['dataset'], r['split']) for r in data}
             with open(path, encoding='utf-8') as f:
                 old = [r for r in csv.DictReader(f) if (r['model'], r['dataset'], r['split']) not in keys]
@@ -215,7 +195,7 @@ def summarize(results, models, jobs, nthresh):
         import matplotlib.pyplot as plt
         for ds, sp, _ in jobs:
             fig, ax = plt.subplots(figsize=(5, 5))
-            for f_iso in np.arange(0.1, 1, 0.1):   # iso-F 곡선 (BSDS 그림 관례)
+            for f_iso in np.arange(0.1, 1, 0.1):
                 r = np.linspace(f_iso / (2 - f_iso) + 1e-3, 1, 200)
                 ax.plot(r, f_iso * r / (2 * r - f_iso), color='#ddd', lw=0.7)
             for m in models:

@@ -9,3 +9,6 @@ ml/models/dexined.onnx
 ml/models/hed_ft_best.pt
 ml/data/seg_work/
 ml/models/hed.onnx
+
+# 로컬 가상환경
+.venv/

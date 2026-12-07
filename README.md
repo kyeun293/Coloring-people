@@ -32,6 +32,7 @@
 
 ```
 .
+├── serve.py              # 로컬 서버 + 브라우저 자동 열기
 ├── web/                  # 앱 (정적 파일만으로 동작)
 │   ├── index.html
 │   ├── style.css
@@ -56,13 +57,42 @@
 
 ## 실행
 
-저장소 루트에서 정적 서버를 띄우고 `web/`을 엽니다.
+> `index.html`을 더블클릭해서 열면 **작동하지 않습니다.** (브라우저가 `file://`에서는 모델 파일 로딩을 막습니다.) 아래처럼 로컬 서버로 열어야 합니다.
+
+**준비물:** 웹캠, Chrome 또는 Edge, Python 3 (설치 확인: 터미널에 `python --version`), 인터넷 연결 (손 추적 모델을 CDN에서 받아옴)
+
+**1. 저장소 받기**
 
 ```bash
-python -m http.server 5500
+git clone https://github.com/kyeun293/Coloring-people.git
+cd Coloring-people
 ```
 
-http://localhost:5500/web/ 접속 후 카메라 권한을 허용하세요. (VS Code Live Server로 `web/index.html`을 열어도 됩니다.)
+이미 받았다면 터미널에서 이 폴더(`README.md`가 있는 곳)로 이동만 하면 됩니다.
+
+**2. 실행** — 이 명령 하나로 서버가 켜지고 브라우저에 앱이 자동으로 열립니다.
+
+```bash
+python serve.py
+```
+
+이 터미널은 끄지 말고 그대로 두세요. 브라우저가 안 열리면 주소창에 직접 `http://localhost:5500/web/`을 입력하세요 (끝의 `/web/`까지).
+
+> **Windows에서 `python`을 쳤는데 `Python`만 출력되거나 Microsoft Store가 열리면**, 그건 진짜 파이썬이 아니라 Windows 기본 바로가기입니다. 대신 이렇게 실행하세요:
+>
+> ```powershell
+> py serve.py
+> ```
+>
+> (macOS·Linux에서 `python`이 없으면 `python3 serve.py`)
+
+**3. 카메라 허용**
+
+주소창 아래에 카메라 권한 팝업이 뜨면 **허용**을 누릅니다. 첫 실행은 모델을 받느라 몇 초 걸릴 수 있습니다.
+
+**끄기:** 서버를 켠 터미널에서 `Ctrl + C`
+
+> **VS Code를 쓴다면:** Live Server 확장을 설치 → `web/index.html`을 우클릭 → **Open with Live Server**. 위 2단계를 대신합니다.
 
 - 경계 모델 바꾸기: `?edge=teed` 또는 `?edge=dexined` (기본 `hed`). DexiNed는 용량 때문에 저장소에 없으므로 `deploy/export_dexined.py`로 먼저 만듭니다.
 - 카메라를 다른 앱이 쓰고 있으면 `NotReadableError`가 납니다. 다른 탭·앱을 닫고 새로고침하세요.
